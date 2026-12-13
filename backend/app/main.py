@@ -1,0 +1,78 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.api.routes import account, chat, conversations, documents, health, images, meta
+from app.core.config import get_settings
+from app.core.errors import AppError, app_error_handler
+from app.core.middleware import RequestContextMiddleware
+from app.core.rate_limit import configure_logging
+from app.database.session import dispose_engine
+from app.providers.images import ImageProvider
+from app.providers.router import ModelRouter
+from app.storage.supabase import SupabaseStorage
+
+configure_logging()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    app.state.router = ModelRouter(settings)
+    app.state.images = ImageProvider(settings)
+    app.state.storage = SupabaseStorage(settings)
+    yield
+    await app.state.router.close()
+    await app.state.images.aclose()
+    await app.state.storage.aclose()
+    await dispose_engine()
+
+
+settings = get_settings()
+app = FastAPI(
+    title=settings.app_name,
+    version=settings.version,
+    lifespan=lifespan,
+    docs_url="/docs",
+    redoc_url=None,
+    openapi_url="/openapi.json",
+)
+
+app.add_middleware(RequestContextMiddleware)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins_list,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
+    max_age=600,
+)
+
+app.add_exception_handler(AppError, app_error_handler)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+    details = "; ".join(
+        f"{'.'.join(str(x) for x in error['loc'])}: {error['msg']}" for error in exc.errors()
+    )[:500]
+    return JSONResponse(
+        status_code=422,
+        content={"error": {"code": "validation_error", "message": details or "Invalid request."}},
+    )
+
+
+app.include_router(health.router)
+app.include_router(meta.router)
+app.include_router(chat.router)
+app.include_router(conversations.router)
+app.include_router(documents.router)
+app.include_router(images.router)
+app.include_router(account.router)

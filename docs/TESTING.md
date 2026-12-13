@@ -1,0 +1,116 @@
+# Testing and verification
+
+Tests are split into deterministic unit/API tests and live checks that need credentials or external services. Never treat a mocked test as evidence that a real provider, RLS policy or deployment works.
+
+## Backend
+
+```bash
+cd backend
+python -m venv .venv
+.venv/Scripts/activate        # Windows, or: source .venv/bin/activate
+pip install -r requirements.txt
+pytest -q
+```
+
+Coverage:
+
+| Area | File |
+| --- | --- |
+| Health, config, model catalog | `tests/test_health.py`, `tests/test_router.py` |
+| xAI streaming, vision, errors, health | `tests/test_xai.py` |
+| Gemini/Groq streaming and error mapping | `tests/test_providers.py`, `tests/test_groq.py` |
+| SSE chat, stop, persistence | `tests/test_chat.py`, `tests/test_streaming.py` |
+| Context trimming and notice | `tests/test_context.py` |
+| Upload signatures, limits, PDF/TXT/DOCX, OCR errors | `tests/test_ocr.py`, `tests/test_upload.py` |
+| Document chunking, retrieval, ownership | `tests/test_document_index.py` |
+| Private storage paths and signed URLs | `tests/test_storage.py` |
+| Image adapter and quota mapping | `tests/test_images.py` |
+| Auth and conversation isolation | `tests/test_auth.py`, `tests/test_conversations.py` |
+
+The suite uses `httpx.MockTransport` for provider HTTP and SQLite for database semantics. It does not test PostgreSQL RLS, real Supabase tokens or live model responses.
+
+### Real OCR
+
+The suite includes PDF text extraction. To test real Tesseract OCR you need the binary on the host (the Docker image includes it):
+
+```bash
+tesseract --version
+python - <<'PY'
+from PIL import Image, ImageDraw
+img = Image.new("RGB", (600, 200), "white")
+ImageDraw.Draw(img).text((20, 60), "Emberline OCR test", fill="black")
+img.save("/tmp/ocr-fixture.png")
+PY
+```
+
+Then upload `/tmp/ocr-fixture.png` to `POST /api/v1/ocr` with the frontend Document reader, or with `curl -F "file=@/tmp/ocr-fixture.png" http://127.0.0.1:8000/api/v1/ocr`.
+
+## Frontend
+
+```bash
+cd frontend
+npm run lint
+npm run typecheck
+npm run test -- --run
+npm run build
+```
+
+Unit tests cover guest storage, brand data and SSE parsing. They do not cover WebGL rendering or full browser flows.
+
+## Viewport checks
+
+Use a real browser at these sizes and check: no horizontal overflow, no overlapping controls, focus visible, images load, no console errors, no failed critical requests.
+
+| Width × Height | Target |
+| --- | --- |
+| 1440 × 900 | Desktop |
+| 1366 × 768 | Laptop |
+| 1024 × 768 | Small laptop / tablet landscape |
+| 768 × 1024 | Tablet portrait |
+| 390 × 844 | Phone |
+| 375 × 812 | Small phone |
+
+## Two-user Supabase isolation
+
+Requires a real Supabase project and two confirmed accounts.
+
+1. Apply both migrations.
+2. Sign in as User A in one browser profile and User B in another.
+3. Create a conversation, upload a document and generate an image as A.
+4. Copy their IDs.
+5. As B, call the API with B's token:
+   - `GET /api/v1/conversations/{A_ID}` must return 404.
+   - `PATCH/DELETE` the same ID must return 404.
+   - `DELETE /api/v1/images/{A_IMAGE_ID}` must return 404.
+   - `POST /api/v1/documents/search` with A's document ID must return no hits.
+   - The signed Storage URL must not be usable with B's session; RLS on `storage.objects` blocks direct listing.
+6. Query the tables directly with the anon key and B's token: A's rows must be invisible.
+
+Record the status codes. A mocked token test does not establish this.
+
+## Docker
+
+```bash
+docker build -t emberline-api backend
+docker run --rm -p 8000:8000 -e ALLOW_GUEST=true emberline-api
+curl -fsS http://127.0.0.1:8000/health/live
+docker run --rm emberline-api tesseract --version
+```
+
+If Docker is not installed, the build and in-image Tesseract check remain unverified; report that honestly.
+
+## Live provider check
+
+Needs real keys. For each provider:
+
+1. Set its key and model.
+2. Restart the backend.
+3. `GET /api/v1/health/providers?refresh=true` must show `available: true`.
+4. Send a text message; `meta` must name that provider and model.
+5. Select a vision model, attach a real image, and confirm the answer describes it.
+6. Press Stop mid-stream and confirm the upstream connection closes (provider dashboard usage stops growing).
+7. Force a bad key or a 429 and confirm the UI shows a safe error, not raw provider data.
+
+## CI
+
+`.github/workflows/ci.yml` runs both test suites, lint, typecheck, production build, dependency audits, a Docker build, a container health check and `tesseract --version` inside the image. CI does not receive provider keys and cannot prove live inference.

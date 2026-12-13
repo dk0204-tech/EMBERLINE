@@ -1,0 +1,313 @@
+import type {
+  ApiErrorBody,
+  ChatMessage,
+  ConversationSummary,
+  DocumentIngestResult,
+  DocumentSearchResult,
+  DocumentSummary,
+  RemoteConversationDetail,
+  GeneratedImage,
+  ModelsResponse,
+  OcrResult,
+  ProviderStatus,
+  PublicConfig,
+  SourceRef,
+} from './types';
+
+export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000').replace(
+  /\/$/,
+  '',
+);
+
+export class ApiError extends Error {
+  code: string;
+  status: number;
+
+  constructor(message: string, code = 'request_failed', status = 0) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit & { token?: string | null }): Promise<T> {
+  const { token, headers, ...rest } = init ?? {};
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...rest,
+      headers: {
+        ...(headers ?? {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+  } catch {
+    throw new ApiError(
+      'The API server is not reachable. Start the backend or check NEXT_PUBLIC_API_BASE_URL.',
+      'network_error',
+    );
+  }
+  if (!response.ok) {
+    let body: ApiErrorBody | null = null;
+    try {
+      body = (await response.json()) as ApiErrorBody;
+    } catch {
+      body = null;
+    }
+    throw new ApiError(
+      body?.error?.message || `The request failed with status ${response.status}.`,
+      body?.error?.code || 'request_failed',
+      response.status,
+    );
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+export const api = {
+  publicConfig: () => request<PublicConfig>('/api/v1/config/public'),
+  models: () => request<ModelsResponse>('/api/v1/models'),
+  ocr: (file: File, token?: string | null) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<OcrResult>('/api/v1/ocr', { method: 'POST', body: form, token });
+  },
+  generateImage: (prompt: string, aspectRatio: string, token?: string | null) =>
+    request<GeneratedImage>('/api/v1/images/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': `img-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+      },
+      body: JSON.stringify({ prompt, aspect_ratio: aspectRatio }),
+      token,
+    }),
+  imageHistory: (token: string) => request<{ images: GeneratedImage[] }>('/api/v1/images/history', { token }),
+  deleteImage: (id: string, token: string) =>
+    request<void>(`/api/v1/images/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
+  providerHealth: (refresh = false) =>
+    request<{ providers: Record<string, ProviderStatus>; fallback_enabled: boolean }>(
+      `/api/v1/health/providers${refresh ? '?refresh=true' : ''}`,
+    ),
+  ingestDocument: (file: File, token: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<DocumentIngestResult>('/api/v1/documents/ingest', {
+      method: 'POST',
+      body: form,
+      token,
+    });
+  },
+  documents: (token: string) => request<{ documents: DocumentSummary[] }>('/api/v1/documents', { token }),
+  searchDocuments: (query: string, documentIds: string[], token: string) =>
+    request<DocumentSearchResult>('/api/v1/documents/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, document_ids: documentIds }),
+      token,
+    }),
+  deleteDocument: (id: string, token: string) =>
+    request<void>(`/api/v1/documents/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
+  exportAccount: async (token: string): Promise<Blob> => {
+    const response = await fetch(`${API_BASE_URL}/api/v1/account/export`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) {
+      let message = `The export failed with status ${response.status}.`;
+      try {
+        const body = (await response.json()) as ApiErrorBody;
+        message = body.error?.message || message;
+      } catch {
+        /* keep the default message */
+      }
+      throw new ApiError(message, 'export_failed', response.status);
+    }
+    return response.blob();
+  },
+  deletionStatus: (token: string) =>
+    request<{ status: string; attempts?: number; error?: string | null }>('/api/v1/account/deletion', {
+      token,
+    }),
+  deleteAccount: (token: string) =>
+    request<{ status: string; attempts?: number; error?: string | null }>('/api/v1/account', {
+      method: 'DELETE',
+      token,
+    }),
+  conversations: (token: string) =>
+    request<{ conversations: ConversationSummary[] }>('/api/v1/conversations', { token }),
+  conversation: (id: string, token: string) =>
+    request<RemoteConversationDetail>(`/api/v1/conversations/${id}`, { token }),
+  createConversation: (token: string, title = 'New conversation', model?: string | null) =>
+    request<ConversationSummary>('/api/v1/conversations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, model }),
+      token,
+    }),
+  renameConversation: (id: string, title: string, token: string) =>
+    request<ConversationSummary>(`/api/v1/conversations/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+      token,
+    }),
+  deleteConversation: (id: string, token: string) =>
+    request<void>(`/api/v1/conversations/${id}`, { method: 'DELETE', token }),
+  stop: (requestId: string, token?: string | null) =>
+    request<{ stopped: boolean }>('/api/v1/chat/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request_id: requestId }),
+      token,
+    }),
+};
+
+export interface StreamHandlers {
+  onMeta?: (meta: {
+    request_id: string;
+    model: string;
+    provider: string;
+    context?: { truncated: boolean; dropped: number; estimated_tokens: number };
+  }) => void;
+  onDelta: (text: string) => void;
+  onDone: (data: { text: string; conversation_id?: string | null; model?: string; stopped?: boolean }) => void;
+  onError: (error: ApiError) => void;
+  onWarning?: (message: string) => void;
+  onProvider?: (provider: { provider: string; model: string }) => void;
+  onSources?: (sources: SourceRef[], retrieval: string) => void;
+}
+
+interface StreamOptions {
+  messages: Pick<ChatMessage, 'role' | 'content' | 'images'>[];
+  model?: string | null;
+  conversationId?: string | null;
+  requestId: string;
+  token?: string | null;
+  documentIds?: string[];
+  allowFallback?: boolean;
+  signal?: AbortSignal;
+}
+
+function toApiMessages(messages: StreamOptions['messages']) {
+  // The backend applies a token-aware context plan and tells the user when
+  // older turns are omitted. Do not silently drop turns here.
+  return messages.map((message) => ({
+    role: message.role,
+    content: message.content,
+    images: message.images?.map((image) => ({ mime: image.mime, data: image.data })) ?? [],
+  }));
+}
+
+/** Parse one SSE block into an event name and JSON data. Exported for tests. */
+export function parseSSEBlock(block: string): { event: string; data: Record<string, unknown> } | null {
+  let event = 'message';
+  const dataLines: string[] = [];
+  for (const line of block.split('\n')) {
+    if (line.startsWith('event:')) event = line.slice(6).trim();
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+  }
+  if (dataLines.length === 0) return null;
+  try {
+    return { event, data: JSON.parse(dataLines.join('\n')) as Record<string, unknown> };
+  } catch {
+    return null;
+  }
+}
+
+export async function streamChat(options: StreamOptions, handlers: StreamHandlers): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/v1/chat/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+      },
+      body: JSON.stringify({
+        messages: toApiMessages(options.messages),
+        model: options.model,
+        conversation_id: options.conversationId,
+        request_id: options.requestId,
+        document_ids: options.documentIds ?? [],
+        allow_fallback: options.allowFallback ?? false,
+      }),
+      signal: options.signal,
+    });
+  } catch (error) {
+    if ((error as Error).name === 'AbortError') return;
+    handlers.onError(
+      new ApiError(
+        'The API server is not reachable. Check that the backend is running.',
+        'network_error',
+      ),
+    );
+    return;
+  }
+
+  if (!response.ok || !response.body) {
+    let code = 'request_failed';
+    let message = `The assistant request failed (${response.status}).`;
+    try {
+      const body = (await response.json()) as ApiErrorBody;
+      code = body.error?.code || code;
+      message = body.error?.message || message;
+    } catch {
+      /* keep the default message */
+    }
+    handlers.onError(new ApiError(message, code, response.status));
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finished = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf('\n\n');
+        const parsed = parseSSEBlock(block);
+        if (!parsed) continue;
+        const { event, data } = parsed;
+        if (event === 'meta') handlers.onMeta?.(data as never);
+        else if (event === 'delta') handlers.onDelta(String(data.text ?? ''));
+        else if (event === 'warning') handlers.onWarning?.(String(data.message ?? ''));
+        else if (event === 'provider') handlers.onProvider?.(data as never);
+        else if (event === 'sources')
+          handlers.onSources?.((data.sources as SourceRef[]) ?? [], String(data.retrieval ?? ''));
+        else if (event === 'error') {
+          handlers.onError(
+            new ApiError(String(data.message ?? 'The assistant failed.'), String(data.code ?? 'stream_error')),
+          );
+        } else if (event === 'done') {
+          finished = true;
+          handlers.onDone(data as never);
+        }
+      }
+    }
+    if (!finished) {
+      handlers.onError(
+        new ApiError('The connection ended before the answer was complete.', 'stream_interrupted'),
+      );
+    }
+  } catch (error) {
+    if ((error as Error).name !== 'AbortError') {
+      handlers.onError(new ApiError('The answer stream was interrupted.', 'stream_interrupted'));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+export function dataUrl(image: { mime: string; image_base64?: string | null; image_url?: string | null }): string {
+  if (image.image_url) return image.image_url;
+  return image.image_base64 ? `data:${image.mime};base64,${image.image_base64}` : '';
+}

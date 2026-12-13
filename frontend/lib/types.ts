@@ -1,0 +1,174 @@
+export type Role = 'user' | 'assistant';
+
+export interface ImageAttachment {
+  mime: string;
+  data: string;
+  url?: string;
+  path?: string;
+}
+
+export interface SourceRef {
+  document_id: string;
+  filename: string;
+  page: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: Role;
+  content: string;
+  images?: ImageAttachment[];
+  model?: string;
+  provider?: string;
+  sources?: SourceRef[];
+  createdAt: number;
+  error?: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  updatedAt: string;
+  model?: string | null;
+  remote?: boolean;
+  messageCount?: number;
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  messages: ChatMessage[];
+}
+
+export interface RemoteAttachment {
+  mime?: string;
+  path?: string;
+  url?: string;
+  document_id?: string;
+}
+
+export interface RemoteMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  model?: string | null;
+  attachments?: RemoteAttachment[] | null;
+  created_at?: string;
+}
+
+export interface RemoteConversationDetail extends ConversationSummary {
+  messages: RemoteMessage[];
+}
+
+export interface ModelInfo {
+  id: string;
+  label: string;
+  provider: string;
+  vision: boolean;
+  streaming: boolean;
+  context_window: number;
+  max_output_tokens: number;
+  image_types: string[];
+  description: string;
+  free_tier: boolean;
+}
+
+export interface ModelsResponse {
+  models: ModelInfo[];
+  default: string | null;
+  default_vision: string | null;
+  fallback_enabled?: boolean;
+}
+
+export interface ProviderStatus {
+  configured: boolean;
+  available: boolean;
+  error: string | null;
+  capabilities: string[];
+  models: { id: string; remote_id: string; vision: boolean }[];
+  last_checked: string | null;
+}
+
+export interface PublicConfig {
+  app_name: string;
+  version: string;
+  auth_enabled: boolean;
+  guest_mode: boolean;
+  persistence_enabled: boolean;
+  image_generation_enabled: boolean;
+  storage_enabled?: boolean;
+  ocr_enabled: boolean;
+  max_upload_mb: number;
+  max_pdf_pages: number;
+}
+
+export interface OcrPage {
+  page: number;
+  text: string;
+  method: string;
+}
+
+export interface OcrResult {
+  text: string;
+  pages: OcrPage[];
+  engine: string;
+  filename: string;
+  mime: string;
+  char_count: number;
+  truncated: boolean;
+}
+
+export interface GeneratedImage {
+  id: string;
+  prompt: string;
+  image_base64?: string | null;
+  image_url?: string | null;
+  stored?: boolean;
+  mime: string;
+  width: number;
+  height: number;
+  model: string;
+  provider?: string;
+  status?: string;
+  created_at: string;
+}
+
+export interface DocumentSummary {
+  id: string;
+  filename: string;
+  mime: string;
+  page_count: number;
+  char_count: number;
+  chunk_count: number;
+  created_at: string;
+}
+
+export interface DocumentIngestResult extends DocumentSummary {
+  engine: string;
+  truncated: boolean;
+  duplicate?: boolean;
+  text: string;
+  pages: OcrPage[];
+}
+
+export interface DocumentHit {
+  document_id: string;
+  filename: string;
+  page: number;
+  chunk_index: number;
+  content: string;
+  score: number;
+}
+
+export interface DocumentSearchResult {
+  hits: DocumentHit[];
+  searched_documents: number;
+  retrieval: string;
+}
+
+export interface ApiErrorBody {
+  error?: { code?: string; message?: string };
+}
+
+export interface SendPayload {
+  content: string;
+  images?: ImageAttachment[];
+}

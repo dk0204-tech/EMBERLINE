@@ -1,0 +1,210 @@
+# Deployment guide
+
+This guide deploys Emberline with free-first services. Steps are ordered so each later step can verify the previous one. Commands assume a POSIX shell; on Windows use Git Bash.
+
+## 0. What you need
+
+- A GitHub repository containing this project.
+- Accounts: Supabase, Cloudflare, Render, Vercel.
+- At least one inference provider: xAI, Google AI Studio, or Groq.
+- Local: Node 20+, Python 3.11–3.13, Docker (for the image build check).
+
+## 1. Create the Supabase project
+
+1. Go to https://supabase.com/dashboard and create a project on the free plan. Save the database password.
+2. In **Project Settings → API**, copy:
+   - Project URL → `SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_URL`
+   - `anon` public key → `SUPABASE_ANON_KEY` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+   - `service_role` key → `SUPABASE_SERVICE_ROLE_KEY` (backend only; never put it in Vercel)
+3. In **Project Settings → Database → Connection string**, choose **Session pooler** and copy the URI. It works from Render's IPv4 network:
+   `postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`
+   Set `DATABASE_URL` to this value. The backend converts `postgresql://` to `postgresql+asyncpg://`.
+4. In **Authentication → Providers**, keep Email enabled. For quick testing, turn off "Confirm email"; for a public deployment, keep confirmation on and configure the site URL.
+5. In **Authentication → URL Configuration**, set Site URL to your Vercel URL and add `https://<your-vercel-domain>/**` to redirect URLs.
+
+## 2. Apply the database migration
+
+1. Open **SQL Editor** in Supabase.
+2. Paste and run `supabase/migrations/0001_init.sql`, then `supabase/migrations/0002_phase2.sql`.
+3. Check **Table Editor**: `profiles`, `conversations`, `messages`, `generated_images`, `user_preferences`, `usage_records`, `documents`, `document_chunks`, `rate_counters` exist.
+4. Check **Storage**: create a **private** `generated-images` bucket if the migration did not, with the owner-only policies from `0002_phase2.sql`.
+5. Check **Authentication → Policies**: RLS is enabled on every table with owner-only policies.
+6. Verify `generated_images` has no base64 column; images are metadata plus a Storage path.
+
+If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `supabase db push`.
+
+## 3. Create the AI credentials
+
+### xAI Grok (optional paid provider)
+
+1. Create a key at https://console.x.ai and check the current model list.
+2. Set `XAI_API_KEY` and optionally `XAI_MODEL` (default `grok-4.7`).
+3. xAI is billed through xAI credits, not a free Gemini/Groq allocation. The UI labels this accurately.
+4. xAI and Groq are different services. A Groq key will not work here.
+
+### Google Gemini (text and vision)
+
+1. Open https://aistudio.google.com/apikey and create an API key in a Google Cloud project.
+2. Confirm the free-tier model you intend to use in **AI Studio → Models**. The application defaults to `gemini-3.8-flash`; free-tier names and quotas change. Set `GEMINI_MODEL` to a model that currently shows a free tier and supports image input.
+3. Free-tier content may be used to improve Google's products. Do not send confidential material. State this to your users.
+
+### Groq (optional)
+
+1. Open https://console.groq.com/keys and create a key.
+2. Set `GROQ_API_KEY`. Text model default: `openai/gpt-oss-120b`. Vision default: `qwen/qwen3.8-27b`. Confirm both IDs in the Groq console before use; Groq changes its catalog.
+3. Groq models appear in the picker only when the key is set.
+
+### Cloudflare Workers AI (image generation)
+
+1. Open https://dash.cloudflare.com → **Workers & Pages → Workers AI**.
+2. Copy the **Account ID** from the dashboard overview.
+3. Create an API token with the **Workers AI: Read** permission (My Profile → API Tokens).
+4. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and keep `CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-1-schnell`.
+5. Free allocation: 10,000 Neurons per day. FLUX.1 schnell costs about 4.8 Neurons per 512×512 tile plus 9.6 per step, so the daily allowance is limited. The UI shows the provider's quota message when exhausted.
+
+## 4. Deploy the backend to Render
+
+1. Push the repository to GitHub.
+2. In Render: **New → Blueprint**, connect the repository. Render reads `render.yaml`.
+3. If you prefer a manual service: **New → Web Service**, runtime **Docker**, root directory `backend`, Dockerfile `./Dockerfile`, health check `/health/live`, plan Free.
+4. Enter the environment variables (Render dashboard → Environment):
+
+   | Key | Value |
+   | --- | --- |
+   | `ENVIRONMENT` | `production` |
+   | `FRONTEND_ORIGINS` | `https://<your-vercel-domain>` (comma-separate preview domains) |
+   | `XAI_API_KEY` | optional xAI key |
+   | `XAI_MODEL` | `grok-4.7` |
+   | `GEMINI_API_KEY` | your key |
+   | `GEMINI_MODEL` | free-tier model ID |
+   | `GROQ_API_KEY` | optional |
+   | `GROQ_TEXT_MODEL` | `openai/gpt-oss-120b` |
+   | `GROQ_VISION_MODEL` | `qwen/qwen3.8-27b` |
+   | `CLOUDFLARE_ACCOUNT_ID` | account ID |
+   | `CLOUDFLARE_API_TOKEN` | Workers AI token |
+   | `SUPABASE_URL` | project URL |
+   | `SUPABASE_ANON_KEY` | anon key |
+   | `SUPABASE_SERVICE_ROLE_KEY` | service role key (storage and account deletion) |
+   | `SUPABASE_STORAGE_BUCKET` | `generated-images` |
+   | `DATABASE_URL` | Supabase session pooler URI |
+   | `ALLOW_PROVIDER_FALLBACK` | `false` unless labelled fallback is wanted |
+   | `MAX_UPLOAD_MB` | `10` |
+   | `MAX_PDF_PAGES` | `20` |
+   | `ALLOW_GUEST` | `true` |
+
+5. Deploy. Render assigns `PORT`; the Docker command binds `0.0.0.0` and uses that port. Do not hardcode 8000.
+6. Wait for the container to start. The image installs `tesseract-ocr` and `tesseract-ocr-eng`.
+7. Test:
+
+   ```bash
+   curl https://<service>.onrender.com/health/live
+   curl https://<service>.onrender.com/health/ready
+   curl https://<service>.onrender.com/api/v1/config/public
+   curl https://<service>.onrender.com/api/v1/models
+   ```
+
+   `/health/ready` returns 503 with a `checks` object when a component is missing. That is a real status, not a failure of the deploy.
+
+8. Open `https://<service>.onrender.com/docs` for the generated API documentation.
+
+## 5. Deploy the frontend to Vercel
+
+1. In Vercel: **Add New → Project**, import the repository.
+2. Set **Root Directory** to `frontend`. Framework preset: Next.js. Build command `npm run build`.
+3. Add environment variables for Production, Preview and Development:
+
+   | Key | Value |
+   | --- | --- |
+   | `NEXT_PUBLIC_API_BASE_URL` | `https://<service>.onrender.com` (no trailing slash) |
+   | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
+   | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase anon key |
+
+   Do not add the service-role key or any model key to Vercel.
+4. Deploy. Then copy the production domain.
+5. Return to Render and set `FRONTEND_ORIGINS` to that exact origin. Redeploy or restart the service. CORS is an allowlist; a mismatch produces browser CORS errors.
+6. In Supabase Authentication URL configuration, set the Site URL to the Vercel domain.
+
+## 6. Configure CORS correctly
+
+`FRONTEND_ORIGINS` is a comma-separated list, no trailing slashes:
+
+```env
+FRONTEND_ORIGINS=https://emberline.vercel.app,https://emberline-git-main-user.vercel.app
+```
+
+Use `http://localhost:3000` for local work. Wildcards are not supported by this configuration.
+
+## 7. Verify every feature in production
+
+Run these checks in order. Each one exercises a different layer.
+
+1. **Landing** — `https://<vercel-domain>/` shows the intro loader, hero, orb and capabilities. Scroll works. "Open Workspace" goes to `/chat`.
+2. **Models** — DevTools → Network → `/api/v1/models` returns at least one model and no key material.
+3. **Chat streaming** — send "Hello". Text arrives progressively; the cursor shows during streaming; Stop works; Regenerate works.
+4. **Multi-turn** — ask a follow-up that needs the previous answer. The backend receives the full message list.
+5. **Image understanding** — attach a PNG with text. Ask what it says. The answer must describe the image. If the selected model has no vision badge, the server returns `model_not_multimodal`.
+6. **OCR** — open the document reader, upload a scanned PNG or PDF. Text appears with the engine label. Click "Send to AI".
+7. **PDF** — upload a PDF under the page limit. Page separators appear for multi-page files.
+8. **Image generation** — open `/images`, generate a prompt. A real JPEG appears. Download it. Toggle the dither veil and move the pointer.
+9. **Quota handling** — use up the Cloudflare daily allocation, or temporarily use a wrong token. The UI must show an accurate error, not a placeholder image.
+10. **Guest history** — sign out. Create a conversation. Reload. The conversation is still there from local storage.
+11. **Account history** — sign in (after Supabase email confirmation). Create a conversation. Reload. It loads from Supabase. Confirm in Table Editor that `user_id` matches.
+12. **Ownership** — with a second account, request the first account's conversation ID directly:
+
+    ```bash
+    curl -H "Authorization: Bearer <second-token>" \
+      https://<service>.onrender.com/api/v1/conversations/<first-id>
+    ```
+
+    Expect 404.
+13. **CORS** — the browser console has no CORS errors on `/chat` and `/images`.
+14. **Mobile** — at 390×844 and 375×812, the sidebar opens as a drawer, the composer is usable, and there is no horizontal scroll.
+15. **Reduced motion** — enable it in Settings or the OS. The orb stops animating and the intro is skipped.
+
+## 8. Cold starts
+
+Render free services sleep after inactivity. The first request can take 30–60 seconds. The frontend treats a failed fetch as `network_error` and shows a retry hint. You can keep the service warm with an external uptime monitor hitting `/health/live`, within your provider's fair-use policy.
+
+## 9. Docker build check
+
+```bash
+cd backend
+docker build -t emberline-api .
+docker run --rm -p 8000:8000 --env-file .env emberline-api
+curl http://127.0.0.1:8000/health/live
+```
+
+If Docker is not installed locally, Render builds the same Dockerfile.
+
+## 10. Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `No AI provider is configured` | Backend has no model key | Set `GEMINI_API_KEY` or `GROQ_API_KEY` on Render, restart |
+| CORS error in console | Origin not allowed | Set the exact Vercel origin in `FRONTEND_ORIGINS`, no trailing slash |
+| 503 `persistence_not_configured` | `DATABASE_URL` missing | Add the Supabase session pooler URI and restart |
+| 401 on conversations | Missing or expired Supabase session | Sign in again; confirm Supabase URL and anon key match the backend |
+| `The OCR engine is not installed` | Tesseract missing | Use the provided Dockerfile; it installs Tesseract |
+| OCR returns `no_extractable_text` | Blank scan or unreadable image | Try a higher-resolution image or a PDF with embedded text |
+| Gemini 429 | Free-tier quota | Wait for the reset; check AI Studio limits |
+| Cloudflare 429 | Daily Neurons used | Wait for the daily reset; check Workers AI usage |
+| Images are slow | Provider latency | Normal for free tier; the request times out at 120 s |
+| Ball is blank | WebGL unavailable | The local gradient fallback renders; check the browser console |
+| `permission denied for schema public` | Migration run without privileges | Run the SQL in the Supabase SQL editor as project owner |
+| Render build fails on PyMuPDF | Missing wheel | Use the Dockerfile (Python 3.12 base) rather than a native Python runtime |
+
+## 11. Rotating credentials
+
+1. Create a new key at the provider.
+2. Update the Render environment variable.
+3. Restart the service.
+4. Revoke the old key.
+5. Never commit `.env` or paste keys into an issue.
+
+## 12. What this deployment does not do
+
+- It does not host a model on Render.
+- It does not use Vercel serverless functions for inference.
+- It does not store SQLite on Render.
+- It does not put the Supabase service-role key in the browser.
+- It does not claim a feature works until you verify it with your own credentials.

@@ -1,0 +1,101 @@
+'use client';
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+import type { BallPreset } from '@/components/ai/CrystalizedBall';
+import { SETTINGS_KEY } from '@/lib/guest-store';
+
+export type QualityChoice = 'auto' | 'high' | 'balanced' | 'low';
+export type ThemeMode = 'dark' | 'light';
+
+export interface AppSettings {
+  preset: BallPreset;
+  quality: QualityChoice;
+  reducedMotion: boolean;
+  theme: ThemeMode;
+  allowFallback: boolean;
+}
+
+const DEFAULTS: AppSettings = {
+  preset: 'ember',
+  quality: 'auto',
+  reducedMotion: false,
+  theme: 'dark',
+  allowFallback: true,
+};
+
+interface SettingsContextValue {
+  settings: AppSettings;
+  update: (patch: Partial<AppSettings>) => void;
+  reducedMotion: boolean;
+  particleBudget: number;
+}
+
+const SettingsContext = createContext<SettingsContextValue | null>(null);
+
+export function SettingsProvider({ children }: { children: ReactNode }) {
+  const [settings, setSettings] = useState<AppSettings>(DEFAULTS);
+  const [systemReduced, setSystemReduced] = useState(false);
+  const [viewport, setViewport] = useState({ width: 1440, dpr: 1 });
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(SETTINGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<AppSettings>;
+        setSettings((current) => ({ ...current, ...parsed }));
+      }
+    } catch {
+      /* ignore malformed settings */
+    }
+    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setSystemReduced(media.matches);
+    const listener = (event: MediaQueryListEvent) => setSystemReduced(event.matches);
+    media.addEventListener('change', listener);
+    const onResize = () =>
+      setViewport({ width: window.innerWidth, dpr: window.devicePixelRatio || 1 });
+    onResize();
+    window.addEventListener('resize', onResize);
+    return () => {
+      media.removeEventListener('change', listener);
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme;
+    document.documentElement.style.colorScheme = settings.theme;
+    try {
+      window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      /* ignore */
+    }
+  }, [settings]);
+
+  const update = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((current) => ({ ...current, ...patch }));
+  }, []);
+
+  const reducedMotion = settings.reducedMotion || systemReduced;
+
+  const particleBudget = useMemo(() => {
+    if (settings.quality === 'low') return 4500;
+    if (settings.quality === 'high') return 15000;
+    if (settings.quality === 'balanced') return 9000;
+    if (viewport.width < 768) return 6000;
+    return viewport.dpr > 2 ? 10000 : 14000;
+  }, [settings.quality, viewport]);
+
+  const value = useMemo(
+    () => ({ settings, update, reducedMotion, particleBudget }),
+    [settings, update, reducedMotion, particleBudget],
+  );
+
+  return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
+}
+
+export function useSettings(): SettingsContextValue {
+  const context = useContext(SettingsContext);
+  if (!context) throw new Error('useSettings must be used inside SettingsProvider');
+  return context;
+}

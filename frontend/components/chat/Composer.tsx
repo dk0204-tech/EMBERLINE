@@ -1,0 +1,263 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUp, ChevronDown, FileText, ImagePlus, Paperclip, Square, X } from 'lucide-react';
+import GlassSurface from '@/components/ai/GlassSurface';
+import { prepareImage } from '@/lib/image';
+import type { DocumentSummary, ImageAttachment, ModelInfo } from '@/lib/types';
+
+const MAX_CHARS = 8000;
+
+export function Composer({
+  onSend,
+  onStop,
+  streaming,
+  models,
+  model,
+  onModelChange,
+  onOpenDocuments,
+  disabled,
+  draft,
+  onDraftUsed,
+  documents,
+  onRemoveDocument,
+}: {
+  onSend: (text: string, images?: ImageAttachment[]) => void;
+  onStop: () => void;
+  streaming: boolean;
+  models: ModelInfo[];
+  model: string | null;
+  onModelChange: (id: string) => void;
+  onOpenDocuments: () => void;
+  disabled?: boolean;
+  draft?: string | null;
+  onDraftUsed?: () => void;
+  documents: DocumentSummary[];
+  onRemoveDocument: (id: string) => void;
+}) {
+  const [value, setValue] = useState('');
+  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [busyAttachment, setBusyAttachment] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!draft) return;
+    setValue(draft);
+    onDraftUsed?.();
+    textareaRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
+
+  const submit = () => {
+    if (streaming || disabled) return;
+    if (!value.trim() && images.length === 0) return;
+    onSend(value.trim(), images.length ? images : undefined);
+    setValue('');
+    setImages([]);
+    setImageError(null);
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
+  };
+
+  const attach = async (file: File | undefined) => {
+    if (!file) return;
+    setBusyAttachment(true);
+    setImageError(null);
+    try {
+      const prepared = await prepareImage(file);
+      setImages((current) => [...current.slice(0, 3), { mime: prepared.mime, data: prepared.data }]);
+      const visionModel = models.find((item) => item.vision);
+      const active = models.find((item) => item.id === model);
+      if (visionModel && !active?.vision) onModelChange(visionModel.id);
+    } catch (error) {
+      setImageError((error as Error).message);
+    } finally {
+      setBusyAttachment(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  return (
+    <div className="composer-inner">
+      <div className="composer-glass">
+        <GlassSurface
+          width="100%"
+          height="auto"
+          borderRadius={18}
+          borderWidth={0.07}
+          brightness={52}
+          opacity={0.9}
+          blur={14}
+          displace={0.5}
+          backgroundOpacity={0.1}
+          saturation={1.2}
+          distortionScale={-180}
+          redOffset={0}
+          greenOffset={8}
+          blueOffset={18}
+          mixBlendMode="normal"
+          refraction
+          renderer="auto"
+        >
+          <div className="composer-box w-full">
+            {documents.length > 0 ? (
+              <div className="attachment-row">
+                {documents.map((document) => (
+                  <div className="attachment-chip" key={document.id}>
+                    <FileText size={12} />
+                    <span className="max-w-[160px] truncate">{document.filename}</span>
+                    <span className="opacity-60">{document.page_count}p</span>
+                    <button
+                      type="button"
+                      className="icon-btn !h-5 !w-5"
+                      onClick={() => onRemoveDocument(document.id)}
+                      aria-label={`Remove ${document.filename} from this conversation`}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {images.length > 0 ? (
+              <div className="attachment-row">
+                {images.map((image, index) => (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <div className="attachment-chip" key={`${image.mime}-${index}`}>
+                    <img src={`data:${image.mime};base64,${image.data}`} alt="" />
+                    <span>Image {index + 1}</span>
+                    <button
+                      type="button"
+                      className="icon-btn !h-5 !w-5"
+                      onClick={() => setImages((current) => current.filter((_, i) => i !== index))}
+                      aria-label={`Remove image ${index + 1}`}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <label htmlFor="composer-input" className="sr-only">
+              Message Emberline
+            </label>
+            <textarea
+              id="composer-input"
+              ref={textareaRef}
+              className="composer-input"
+              rows={1}
+              value={value}
+              placeholder="Ask anything, or attach an image…"
+              maxLength={MAX_CHARS}
+              onChange={(event) => {
+                setValue(event.target.value);
+                event.target.style.height = 'auto';
+                event.target.style.height = `${Math.min(event.target.scrollHeight, 180)}px`;
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault();
+                  submit();
+                }
+              }}
+            />
+
+            <div className="composer-tools">
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                className="sr-only"
+                aria-label="Upload an image"
+                onChange={(event) => void attach(event.target.files?.[0])}
+                id="composer-image"
+              />
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => fileRef.current?.click()}
+                aria-label="Attach an image"
+                title="Attach an image"
+                disabled={busyAttachment}
+              >
+                <ImagePlus size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={onOpenDocuments}
+                aria-label="Read a document"
+                title="Read a document with OCR"
+              >
+                <FileText size={15} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => {
+                  /* attachment panel keeps the same file input */
+                  fileRef.current?.click();
+                }}
+                aria-label="Attach a file"
+                title="Attach a file"
+              >
+                <Paperclip size={15} />
+              </button>
+
+              <span className="spacer" />
+
+              <div className="select-wrap">
+                <label htmlFor="model-select" className="sr-only">
+                  Model
+                </label>
+                <select
+                  id="model-select"
+                  className="model-select"
+                  value={model ?? ''}
+                  onChange={(event) => onModelChange(event.target.value)}
+                  disabled={models.length === 0}
+                >
+                  {models.length === 0 ? <option value="">No model configured</option> : null}
+                  {models.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                      {item.vision ? ' · vision' : ''}
+                      {item.provider ? ` · ${item.provider}` : ''}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={12} />
+              </div>
+
+              {streaming ? (
+                <button type="button" className="send-btn stop" onClick={onStop} aria-label="Stop generating">
+                  <Square size={11} fill="currentColor" />
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="send-btn"
+                  onClick={submit}
+                  disabled={disabled || (!value.trim() && images.length === 0)}
+                  aria-label="Send message"
+                >
+                  <ArrowUp size={16} />
+                </button>
+              )}
+            </div>
+          </div>
+        </GlassSurface>
+      </div>
+      <div className="flex items-center justify-center gap-3">
+        <p className="composer-hint">
+          Enter to send · Shift + Enter for a new line · {value.length}/{MAX_CHARS}
+        </p>
+        {imageError ? <p className="composer-hint !text-[#f0b4a6]">{imageError}</p> : null}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,281 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, api, streamChat } from '@/lib/api';
+import { newId } from '@/lib/guest-store';
+import type { ChatMessage, ImageAttachment, SourceRef } from '@/lib/types';
+
+interface UseChatOptions {
+  model: string | null;
+  conversationId: string | null;
+  token: string | null;
+  allowFallback?: boolean;
+  onExchange?: (messages: ChatMessage[], conversationId: string | null) => void;
+}
+
+export function useChat({ model, conversationId, token, allowFallback, onExchange }: UseChatOptions) {
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [streaming, setStreaming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const requestRef = useRef<string | null>(null);
+  const runRef = useRef(0);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  const onExchangeRef = useRef(onExchange);
+  const documentIdsRef = useRef<string[]>([]);
+  onExchangeRef.current = onExchange;
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  const reset = useCallback(() => {
+    runRef.current += 1;
+    abortRef.current?.abort();
+    setMessages([]);
+    setStreaming(false);
+    setError(null);
+    setWarning(null);
+    documentIdsRef.current = [];
+  }, []);
+
+  const setConversationMessages = useCallback((next: ChatMessage[]) => {
+    runRef.current += 1;
+    abortRef.current?.abort();
+    setMessages(next);
+    setStreaming(false);
+    setError(null);
+    setWarning(null);
+    documentIdsRef.current = [];
+  }, []);
+
+  const run = useCallback(
+    async (history: ChatMessage[], assistantId: string, documentIds: string[]) => {
+      const runId = ++runRef.current;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      documentIdsRef.current = documentIds;
+      setStreaming(true);
+      setError(null);
+      setWarning(null);
+      let finalText = '';
+      let finalModel: string | undefined;
+      let finalProvider: string | undefined;
+      let finalSources: SourceRef[] | undefined;
+      let done = false;
+      let newConversationId: string | null = null;
+
+      const requestId = newId();
+      requestRef.current = requestId;
+
+      await streamChat(
+        {
+          messages: history.map(({ role, content, images }) => ({ role, content, images })),
+          model,
+          conversationId,
+          requestId,
+          token,
+          documentIds,
+          allowFallback,
+          signal: controller.signal,
+        },
+        {
+          onMeta: (meta) => {
+            finalModel = meta.model;
+            finalProvider = meta.provider;
+            if (meta.context?.truncated && runRef.current === runId) {
+              setWarning(
+                `Earlier messages were omitted to fit the model context (${meta.context.dropped} turns).`,
+              );
+            }
+            if (meta.provider && runRef.current === runId) {
+              setMessages((current) =>
+                current.map((message) =>
+                  message.id === assistantId
+                    ? { ...message, model: meta.model, provider: meta.provider }
+                    : message,
+                ),
+              );
+            }
+          },
+          onDelta: (text) => {
+            finalText += text;
+            if (runRef.current !== runId) return;
+            setMessages((current) =>
+              current.map((message) =>
+                message.id === assistantId
+                  ? {
+                      ...message,
+                      content: message.content + text,
+                      model: finalModel,
+                      provider: finalProvider,
+                    }
+                  : message,
+              ),
+            );
+          },
+          onProvider: (provider) => {
+            finalProvider = provider.provider;
+            finalModel = provider.model;
+            if (runRef.current === runId) {
+              setMessages((current) =>
+                current.map((message) =>
+                  message.id === assistantId
+                    ? { ...message, provider: provider.provider, model: provider.model }
+                    : message,
+                ),
+              );
+            }
+          },
+          onSources: (sources) => {
+            finalSources = sources.length ? sources : undefined;
+            if (runRef.current === runId) {
+              setMessages((current) =>
+                current.map((message) =>
+                  message.id === assistantId ? { ...message, sources: finalSources } : message,
+                ),
+              );
+            }
+          },
+          onWarning: (message) => {
+            if (runRef.current === runId) setWarning(message);
+          },
+          onDone: (data) => {
+            done = true;
+            finalText = data.text || finalText;
+            newConversationId = data.conversation_id ?? null;
+            if (runRef.current !== runId) return;
+            setMessages((current) =>
+              current.map((message) =>
+                message.id === assistantId
+                  ? {
+                      ...message,
+                      content: finalText,
+                      model: data.model || finalModel,
+                      provider: finalProvider,
+                      sources: finalSources,
+                      createdAt: Date.now(),
+                    }
+                  : message,
+              ),
+            );
+          },
+          onError: (streamError: ApiError) => {
+            if (runRef.current !== runId) return;
+            setError(streamError.message);
+            setMessages((current) =>
+              current.map((message) =>
+                message.id === assistantId
+                  ? { ...message, error: streamError.message, content: message.content || '' }
+                  : message,
+              ),
+            );
+          },
+        },
+      );
+
+      if (runRef.current !== runId) return;
+      setStreaming(false);
+      abortRef.current = null;
+      requestRef.current = null;
+      if (done && finalText.trim()) {
+        const finalMessages = [
+          ...history,
+          {
+            id: assistantId,
+            role: 'assistant' as const,
+            content: finalText,
+            model: finalModel,
+            provider: finalProvider,
+            sources: finalSources,
+            createdAt: Date.now(),
+          },
+        ];
+        onExchangeRef.current?.(finalMessages, newConversationId);
+      }
+    },
+    [allowFallback, conversationId, model, token],
+  );
+
+  const send = useCallback(
+    (content: string, images?: ImageAttachment[], documentIds?: string[]) => {
+      if (streaming) return;
+      const text = content.trim();
+      if (!text && !images?.length) return;
+      const userMessage: ChatMessage = {
+        id: newId(),
+        role: 'user',
+        content: text,
+        images,
+        createdAt: Date.now(),
+      };
+      const assistantId = newId();
+      const history = [...messagesRef.current, userMessage];
+      setMessages([...history, { id: assistantId, role: 'assistant', content: '', createdAt: Date.now() }]);
+      void run(history, assistantId, documentIds ?? []);
+    },
+    [run, streaming],
+  );
+
+  const regenerate = useCallback(() => {
+    if (streaming) return;
+    const history = [...messagesRef.current];
+    while (history.length && history[history.length - 1].role === 'assistant') history.pop();
+    if (!history.length || history[history.length - 1].role !== 'user') return;
+    const assistantId = newId();
+    setMessages([...history, { id: assistantId, role: 'assistant', content: '', createdAt: Date.now() }]);
+    void run(history, assistantId, documentIdsRef.current);
+  }, [run, streaming]);
+
+  const editAndResend = useCallback(
+    (messageId: string, content: string) => {
+      if (streaming) return;
+      const index = messagesRef.current.findIndex((message) => message.id === messageId);
+      if (index === -1) return;
+      const original = messagesRef.current[index];
+      const history = [
+        ...messagesRef.current.slice(0, index),
+        { ...original, content: content.trim(), createdAt: Date.now() },
+      ];
+      if (!content.trim() && !original.images?.length) return;
+      const assistantId = newId();
+      setMessages([...history, { id: assistantId, role: 'assistant', content: '', createdAt: Date.now() }]);
+      void run(history, assistantId, documentIdsRef.current);
+    },
+    [run, streaming],
+  );
+
+  const stop = useCallback(async () => {
+    const requestId = requestRef.current;
+    if (requestId) {
+      // Ask the backend to cancel the upstream request, then close the stream.
+      await Promise.race([
+        api.stop(requestId, token).catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 800)),
+      ]);
+    }
+    abortRef.current?.abort();
+    abortRef.current = null;
+    requestRef.current = null;
+    runRef.current += 1;
+    setStreaming(false);
+  }, [token]);
+
+  return {
+    messages,
+    streaming,
+    error,
+    warning,
+    send,
+    stop: () => void stop(),
+    regenerate,
+    editAndResend,
+    reset,
+    setMessages: setConversationMessages,
+    setError,
+    setWarning,
+  };
+}

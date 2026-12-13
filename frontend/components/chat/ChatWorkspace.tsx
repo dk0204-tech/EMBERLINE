@@ -1,0 +1,564 @@
+'use client';
+
+import Link from 'next/link';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, FileText, Image as ImageIcon, Menu, Plus } from 'lucide-react';
+import { Sidebar } from './Sidebar';
+import { ChatMessage } from './ChatMessage';
+import { Composer } from './Composer';
+import { EmptyState } from './EmptyState';
+import { DocumentPanel } from './DocumentPanel';
+import { Dialog, ConfirmDialog } from '@/components/shared/Dialog';
+import { useAuth } from '@/hooks/useAuth';
+import { useChat } from '@/hooks/useChat';
+import { useSettings } from '@/hooks/useSettings';
+import { api } from '@/lib/api';
+import {
+  deriveTitle,
+  loadConversations,
+  newId,
+  removeConversation,
+  renameConversation as renameGuest,
+  saveConversations,
+  upsertConversation,
+  type GuestConversation,
+} from '@/lib/guest-store';
+import type {
+  ChatMessage as ChatMessageType,
+  ConversationSummary,
+  DocumentIngestResult,
+  DocumentSummary,
+  ModelInfo,
+  PublicConfig,
+} from '@/lib/types';
+
+function mapRemoteMessages(
+  messages: {
+    id: string;
+    role: string;
+    content: string;
+    model?: string | null;
+    attachments?: { mime?: string; url?: string; path?: string }[] | null;
+    created_at?: string;
+  }[],
+): ChatMessageType[] {
+  return messages.map((message) => ({
+    id: message.id,
+    role: message.role === 'assistant' ? 'assistant' : 'user',
+    content: message.content,
+    model: message.model ?? undefined,
+    images: (message.attachments ?? [])
+      .filter((item) => item.url && item.mime)
+      .map((item) => ({ mime: item.mime as string, data: '', url: item.url, path: item.path })),
+    createdAt: message.created_at ? Date.parse(message.created_at) : Date.now(),
+  }));
+}
+
+function download(name: string, content: string, type: string) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+export function ChatWorkspace() {
+  const { user, token, enabled: authEnabled, signIn, signUp, signOut } = useAuth();
+  const { settings } = useSettings();
+  const [config, setConfig] = useState<PublicConfig | null>(null);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [model, setModel] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [documentOpen, setDocumentOpen] = useState(false);
+  const [loadingConversation, setLoadingConversation] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ConversationSummary | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authMessage, setAuthMessage] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [promptSeed, setPromptSeed] = useState<string | null>(null);
+  const [documents, setDocuments] = useState<DocumentSummary[]>([]);
+  const [exportOpen, setExportOpen] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const guestRef = useRef<GuestConversation[]>([]);
+
+  const remoteHistory = Boolean(token && config?.persistence_enabled);
+
+  const refreshGuest = useCallback((next: GuestConversation[]) => {
+    guestRef.current = next;
+    saveConversations(next);
+    setConversations(
+      next.map((item) => ({
+        id: item.id,
+        title: item.title,
+        updatedAt: item.updatedAt,
+        model: item.model,
+        remote: false,
+        messageCount: item.messages.length,
+      })),
+    );
+  }, []);
+
+  const loadRemoteList = useCallback(async () => {
+    if (!token) return;
+    try {
+      const data = await api.conversations(token);
+      setConversations(
+        data.conversations.map((conversation) => ({ ...conversation, remote: true })),
+      );
+    } catch (error) {
+      setModelsError((error as Error).message);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    let active = true;
+    Promise.allSettled([api.publicConfig(), api.models()]).then(([configResult, modelResult]) => {
+      if (!active) return;
+      if (configResult.status === 'fulfilled') setConfig(configResult.value);
+      if (modelResult.status === 'fulfilled') {
+        const data = modelResult.value;
+        setModels(data.models);
+        setModel((current) => current && data.models.some((m) => m.id === current) ? current : data.default);
+        if (data.models.length === 0) {
+          setModelsError(
+            'No AI provider is configured on the server. Add XAI_API_KEY, GEMINI_API_KEY or GROQ_API_KEY in the backend environment.',
+          );
+        }
+      } else {
+        setModelsError((modelResult.reason as Error)?.message || 'Could not load the model list.');
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (remoteHistory) {
+      void loadRemoteList();
+    } else {
+      const local = loadConversations();
+      guestRef.current = local;
+      setConversations(
+        local.map((item) => ({
+          id: item.id,
+          title: item.title,
+          updatedAt: item.updatedAt,
+          model: item.model,
+          remote: false,
+          messageCount: item.messages.length,
+        })),
+      );
+    }
+  }, [remoteHistory, loadRemoteList]);
+
+  const handleExchange = useCallback(
+    (messages: ChatMessageType[], conversationId: string | null) => {
+      const lastUser = [...messages].reverse().find((message) => message.role === 'user');
+      const title = deriveTitle(lastUser?.content || 'Image conversation');
+      if (remoteHistory) {
+        if (conversationId) setActiveId(conversationId);
+        void loadRemoteList();
+        return;
+      }
+      const id = activeId || newId();
+      const conversation: GuestConversation = {
+        id,
+        title: activeId ? guestRef.current.find((item) => item.id === activeId)?.title || title : title,
+        updatedAt: new Date().toISOString(),
+        model,
+        messages,
+        remote: false,
+      };
+      refreshGuest(upsertConversation(guestRef.current, conversation));
+      setActiveId(id);
+    },
+    [activeId, loadRemoteList, model, refreshGuest, remoteHistory],
+  );
+
+  const chat = useChat({
+    model,
+    conversationId: activeId,
+    token,
+    allowFallback: settings.allowFallback,
+    onExchange: handleExchange,
+  });
+
+  const currentTitle = useMemo(() => {
+    if (!activeId) return 'New conversation';
+    return conversations.find((conversation) => conversation.id === activeId)?.title || 'Conversation';
+  }, [activeId, conversations]);
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 240;
+    if (nearBottom || chat.streaming) element.scrollTop = element.scrollHeight;
+  }, [chat.messages, chat.streaming]);
+
+  const newChat = () => {
+    chat.reset();
+    setActiveId(null);
+    setSidebarOpen(false);
+    setDocumentOpen(false);
+    setDocuments([]);
+  };
+
+  const attachDocument = (document: DocumentIngestResult) => {
+    setDocuments((current) =>
+      current.some((item) => item.id === document.id)
+        ? current
+        : [...current, document].slice(0, 6),
+    );
+  };
+
+  const selectConversation = async (id: string) => {
+    setSidebarOpen(false);
+    // Attachments belong to one conversation and never follow the user to another.
+    setDocuments([]);
+    setLoadingConversation(true);
+    try {
+      if (remoteHistory && token) {
+        const detail = await api.conversation(id, token);
+        chat.setMessages(mapRemoteMessages(detail.messages));
+        setActiveId(id);
+      } else {
+        const found = guestRef.current.find((item) => item.id === id);
+        if (found) {
+          chat.setMessages(found.messages);
+          setActiveId(id);
+        }
+      }
+    } catch (error) {
+      setModelsError((error as Error).message);
+    } finally {
+      setLoadingConversation(false);
+    }
+  };
+
+  const rename = async (id: string, title: string) => {
+    const clean = title.trim();
+    if (!clean) return;
+    if (remoteHistory && token) {
+      try {
+        await api.renameConversation(id, clean, token);
+        await loadRemoteList();
+      } catch (error) {
+        setModelsError((error as Error).message);
+      }
+    } else {
+      refreshGuest(renameGuest(guestRef.current, id, clean));
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    const id = deleteTarget.id;
+    if (remoteHistory && token) {
+      try {
+        await api.deleteConversation(id, token);
+        await loadRemoteList();
+      } catch (error) {
+        setModelsError((error as Error).message);
+      }
+    } else {
+      refreshGuest(removeConversation(guestRef.current, id));
+    }
+    if (activeId === id) newChat();
+    setDeleteTarget(null);
+  };
+
+  const exportConversation = (format: 'md' | 'json') => {
+    setExportOpen(false);
+    if (chat.messages.length === 0) return;
+    const slug = currentTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'conversation';
+    if (format === 'json') {
+      download(
+        `${slug}.json`,
+        JSON.stringify(
+          {
+            title: currentTitle,
+            model,
+            exported_at: new Date().toISOString(),
+            messages: chat.messages.map(({ role, content, model: messageModel, createdAt }) => ({
+              role,
+              content,
+              model: messageModel,
+              created_at: new Date(createdAt).toISOString(),
+            })),
+          },
+          null,
+          2,
+        ),
+        'application/json',
+      );
+      return;
+    }
+    const body = chat.messages
+      .map(
+        (message) =>
+          `## ${message.role === 'user' ? 'You' : 'Emberline'}\n\n${message.content || '_(empty)_'}\n${
+            message.images?.length ? `\n_(${message.images.length} image attachment${message.images.length > 1 ? 's' : ''})_\n` : ''
+          }`,
+      )
+      .join('\n---\n\n');
+    download(
+      `${slug}.md`,
+      `# ${currentTitle}\n\n_Exported from Emberline on ${new Date().toLocaleString()}._\n\n---\n\n${body}\n`,
+      'text/markdown',
+    );
+  };
+
+  const submitAuth = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthMessage(null);
+    try {
+      const result = authMode === 'signin' ? await signIn(authEmail, authPassword) : await signUp(authEmail, authPassword);
+      if (result.error) setAuthMessage(result.error);
+      else if (result.message) setAuthMessage(result.message);
+      else {
+        setAuthOpen(false);
+        setAuthPassword('');
+        setAuthMessage(null);
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const providerNote = modelsError
+    ? modelsError
+    : models.length === 0
+      ? 'No model is available. Configure a provider on the backend.'
+      : null;
+
+  const activeModel = models.find((item) => item.id === model);
+  const lastAssistantId = [...chat.messages].reverse().find((message) => message.role === 'assistant')?.id;
+
+  return (
+    <div className="app-shell">
+      <Sidebar
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        conversations={conversations}
+        activeId={activeId}
+        search={search}
+        onSearch={setSearch}
+        onNew={newChat}
+        onSelect={(id) => void selectConversation(id)}
+        onRename={rename}
+        onDelete={(conversation) => setDeleteTarget(conversation)}
+        onSignIn={() => {
+          setAuthOpen(true);
+          setSidebarOpen(false);
+        }}
+        onSignOut={() => void signOut()}
+        userEmail={user?.email ?? null}
+        authEnabled={authEnabled}
+      />
+
+      <div className="app-main">
+        <div className="chat-topbar">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              className="icon-btn mobile-only"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open conversation sidebar"
+            >
+              <Menu size={17} />
+            </button>
+            <span className="chat-title">{currentTitle}</span>
+            {loadingConversation ? <span className="spinner" aria-label="Loading conversation" /> : null}
+            {!remoteHistory ? (
+              <span className="hidden rounded-full border border-[var(--hairline-soft)] px-2 py-0.5 text-[0.58rem] uppercase tracking-[0.12em] text-[var(--faint)] sm:inline">
+                Guest · local
+              </span>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-1">
+            <button type="button" className="icon-btn" onClick={() => setDocumentOpen((open) => !open)} aria-label="Toggle document reader" title="Document reader">
+              <FileText size={15} />
+            </button>
+            <div className="relative">
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setExportOpen((open) => !open)}
+                aria-label="Export conversation"
+                title="Export conversation"
+                aria-expanded={exportOpen}
+              >
+                <Download size={15} />
+              </button>
+              {exportOpen ? (
+                <div className="absolute right-0 top-9 z-30 w-40 rounded-lg border border-[var(--hairline)] bg-[var(--surface-strong)] p-1 shadow-xl">
+                  <button type="button" className="side-link !py-1.5 !text-xs" onClick={() => exportConversation('md')}>
+                    Export as Markdown
+                  </button>
+                  <button type="button" className="side-link !py-1.5 !text-xs" onClick={() => exportConversation('json')}>
+                    Export as JSON
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            <Link href="/images" className="icon-btn" aria-label="Open Image Studio" title="Image Studio">
+              <ImageIcon size={15} />
+            </Link>
+            <button type="button" className="icon-btn" onClick={newChat} aria-label="New chat" title="New chat">
+              <Plus size={16} />
+            </button>
+          </div>
+        </div>
+
+        {providerNote ? (
+          <div className="border-b border-[var(--hairline-soft)] px-4 py-2 text-center text-[0.7rem] text-[#f0b4a6]">
+            {providerNote}
+          </div>
+        ) : null}
+        {chat.error ? (
+          <div className="border-b border-[rgba(232,128,106,0.25)] bg-[rgba(232,128,106,0.06)] px-4 py-2 text-center text-[0.7rem] text-[#f0b4a6]" role="alert">
+            {chat.error}
+          </div>
+        ) : null}
+        {chat.warning ? (
+          <div className="border-b border-[var(--hairline-soft)] px-4 py-2 text-center text-[0.7rem] text-[var(--muted)]">
+            {chat.warning}
+          </div>
+        ) : null}
+
+        <div className="chat-scroll" ref={scrollRef}>
+          <div className="chat-body">
+            {chat.messages.length === 0 ? (
+              <EmptyState
+                onPrompt={(prompt) => setPromptSeed(prompt)}
+                onOpenDocuments={() => setDocumentOpen(true)}
+                modelLabel={activeModel?.label || 'No model'}
+                providerNote={null}
+              />
+            ) : (
+              <div>
+                {chat.messages.map((message) => (
+                  <ChatMessage
+                    key={message.id}
+                    message={message}
+                    isStreaming={chat.streaming && message.id === lastAssistantId}
+                    canRegenerate={message.id === lastAssistantId && !!activeModel}
+                    onEdit={chat.editAndResend}
+                    onRegenerate={chat.regenerate}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {documentOpen && config ? (
+          <DocumentPanel
+            open={documentOpen}
+            onClose={() => setDocumentOpen(false)}
+            onSend={(text, documentIds) => {
+              chat.send(text, undefined, documentIds);
+              setDocumentOpen(false);
+            }}
+            onAttachDocument={attachDocument}
+            persistenceEnabled={Boolean(config.persistence_enabled)}
+            ocrEnabled={config.ocr_enabled}
+            maxMb={config.max_upload_mb}
+            maxPages={config.max_pdf_pages}
+            token={token}
+          />
+        ) : null}
+
+        <div className="composer-wrap">
+          <Composer
+            onSend={(text, images) => chat.send(text, images, documents.map((item) => item.id))}
+            onStop={chat.stop}
+            documents={documents}
+            onRemoveDocument={(id) =>
+              setDocuments((current) => current.filter((item) => item.id !== id))
+            }
+            streaming={chat.streaming}
+            models={models}
+            model={model}
+            onModelChange={setModel}
+            onOpenDocuments={() => setDocumentOpen(true)}
+            disabled={models.length === 0}
+            draft={promptSeed}
+            onDraftUsed={() => setPromptSeed(null)}
+          />
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete conversation?"
+        message={`"${deleteTarget?.title ?? ''}" and its messages will be removed. This cannot be undone.`}
+        confirmLabel="Delete"
+        onConfirm={() => void confirmDelete()}
+        onClose={() => setDeleteTarget(null)}
+        danger
+      />
+
+      <Dialog open={authOpen} title={authMode === 'signin' ? 'Sign in to sync' : 'Create an account'} onClose={() => setAuthOpen(false)}>
+        <p className="mt-1 text-xs leading-relaxed text-[var(--muted)]">
+          Accounts keep conversations and generated images in Supabase, separate from other users.
+        </p>
+        <form onSubmit={(event) => void submitAuth(event)}>
+          <div className="field">
+            <label htmlFor="auth-email">Email</label>
+            <input
+              id="auth-email"
+              type="email"
+              className="input"
+              value={authEmail}
+              onChange={(event) => setAuthEmail(event.target.value)}
+              autoComplete="email"
+              required
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="auth-password">Password</label>
+            <input
+              id="auth-password"
+              type="password"
+              className="input"
+              value={authPassword}
+              onChange={(event) => setAuthPassword(event.target.value)}
+              autoComplete={authMode === 'signin' ? 'current-password' : 'new-password'}
+              minLength={6}
+              required
+            />
+          </div>
+          {authMessage ? <p className="mt-3 text-xs text-[#f0b4a6]">{authMessage}</p> : null}
+          <button type="submit" className="btn-primary mt-4 w-full" disabled={authBusy}>
+            {authBusy ? 'Working…' : authMode === 'signin' ? 'Sign in' : 'Create account'}
+          </button>
+        </form>
+        <button
+          type="button"
+          className="mt-3 w-full text-center text-[0.72rem] text-[var(--muted)] underline"
+          onClick={() => {
+            setAuthMode(authMode === 'signin' ? 'signup' : 'signin');
+            setAuthMessage(null);
+          }}
+        >
+          {authMode === 'signin' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}
+        </button>
+      </Dialog>
+
+    </div>
+  );
+}

@@ -1,0 +1,96 @@
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration. All provider keys stay server-side."""
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    environment: str = "development"
+    app_name: str = "Emberline API"
+    version: str = "2.0.0"
+    frontend_origins: str = "http://localhost:3000"
+
+    # xAI (Grok). Different company and API from Groq.
+    xai_api_key: str = ""
+    xai_model: str = "grok-4.7"
+    xai_base_url: str = "https://api.x.ai/v1"
+
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.8-flash"
+
+    groq_api_key: str = ""
+    groq_text_model: str = "openai/gpt-oss-120b"
+    groq_vision_model: str = "qwen/qwen3.8-27b"
+
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: str = ""
+    cloudflare_image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+
+    supabase_url: str = ""
+    supabase_anon_key: str = ""
+    supabase_service_role_key: str = ""
+    supabase_storage_bucket: str = "generated-images"
+    database_url: str = ""
+
+    max_upload_mb: int = 10
+    max_pdf_pages: int = 20
+    max_document_chars: int = 200_000
+    max_image_pixels: int = 40_000_000
+    max_document_chunks: int = 400
+    document_chunk_chars: int = 1400
+    document_chunk_overlap: int = 150
+    retrieval_chunks: int = 6
+    max_docx_entries: int = 2000
+    max_docx_uncompressed_mb: int = 80
+    max_docx_ratio: int = 120
+    max_generated_image_mb: int = 12
+    request_timeout_seconds: float = 90.0
+    ocr_timeout_seconds: float = 60.0
+    allow_guest: bool = True
+    allow_provider_fallback: bool = False
+    provider_health_ttl_seconds: int = 300
+    guest_rate_limit_per_minute: int = 20
+    user_rate_limit_per_minute: int = 60
+    image_rate_limit_per_minute: int = 8
+    ocr_rate_limit_per_minute: int = 20
+    max_concurrent_generations_per_user: int = 2
+    guest_concurrent_generations_per_ip: int = 1
+    global_concurrent_generations: int = 8
+    image_lease_seconds: int = 240
+
+    allowed_origins_list: list[str] = Field(default_factory=list)
+
+    def model_post_init(self, __context: object) -> None:
+        self.allowed_origins_list = [o.strip() for o in self.frontend_origins.split(",") if o.strip()]
+
+    @property
+    def supabase_configured(self) -> bool:
+        return bool(self.supabase_url and self.supabase_anon_key)
+
+    @property
+    def database_configured(self) -> bool:
+        return bool(self.database_url)
+
+    @property
+    def storage_configured(self) -> bool:
+        return bool(
+            self.supabase_url
+            and self.supabase_service_role_key
+            and self.supabase_storage_bucket
+        )
+
+    def provider_configuration(self) -> dict[str, bool]:
+        return {
+            "xai": bool(self.xai_api_key),
+            "gemini": bool(self.gemini_api_key),
+            "groq": bool(self.groq_api_key),
+        }
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

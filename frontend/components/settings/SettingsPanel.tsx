@@ -1,0 +1,461 @@
+'use client';
+
+import Link from 'next/link';
+import dynamic from 'next/dynamic';
+import { useEffect, useState } from 'react';
+import { ArrowLeft, Check, Download, LogIn, LogOut, RefreshCw, Trash2 } from 'lucide-react';
+import { BALL_PRESET_META } from '@/lib/presets';
+import { Dialog } from '@/components/shared/Dialog';
+import { BrandMark } from '@/components/shared/BrandMark';
+import { brand } from '@/lib/brand';
+import { useAuth } from '@/hooks/useAuth';
+import { useSettings, type QualityChoice } from '@/hooks/useSettings';
+import { api } from '@/lib/api';
+import type { ModelInfo, ProviderStatus, PublicConfig } from '@/lib/types';
+
+const Ball = dynamic(() => import('@/components/ai/CrystalizedBall'), {
+  ssr: false,
+  loading: () => <div className="ball-fallback" aria-hidden="true" />,
+});
+
+const QUALITIES: { value: QualityChoice; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'high', label: 'High' },
+  { value: 'balanced', label: 'Balanced' },
+  { value: 'low', label: 'Low' },
+];
+
+export function SettingsPanel() {
+  const { settings, update, reducedMotion } = useSettings();
+  const { user, token, enabled: authEnabled, signIn, signUp, signOut } = useAuth();
+  const [config, setConfig] = useState<PublicConfig | null>(null);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [providers, setProviders] = useState<Record<string, ProviderStatus>>({});
+  const [providersBusy, setProvidersBusy] = useState(false);
+  const [accountMessage, setAccountMessage] = useState<string | null>(null);
+
+  const loadProviders = async (refresh = false) => {
+    setProvidersBusy(true);
+    try {
+      const data = await api.providerHealth(refresh);
+      setProviders(data.providers);
+    } catch {
+      /* the status panel is optional */
+    } finally {
+      setProvidersBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    api.publicConfig().then(setConfig).catch(() => undefined);
+    api.models().then((data) => setModels(data.models)).catch(() => undefined);
+    void loadProviders();
+  }, []);
+
+  const exportData = async () => {
+    if (!user) return;
+    setAccountMessage(null);
+    try {
+      if (!token) throw new Error('Sign in again to export your data.');
+      const blob = await api.exportAccount(token);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'emberline-account-export.tar.gz';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setAccountMessage((error as Error).message);
+    }
+  };
+
+  const removeAccount = async () => {
+    if (!user) return;
+    if (!window.confirm('Delete your account and all conversations, documents and images? This cannot be undone.')) {
+      return;
+    }
+    setAccountMessage(null);
+    try {
+      if (!token) throw new Error('Sign in again to delete your account.');
+      const result = await api.deleteAccount(token);
+      if (result.status === 'completed') {
+        await signOut();
+        setAccountMessage('Your account data was deleted.');
+      } else {
+        setAccountMessage(
+          `Deletion is ${result.status}. Some cleanup is still pending; try again in a moment.`,
+        );
+      }
+    } catch (error) {
+      setAccountMessage((error as Error).message);
+    }
+  };
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = mode === 'signin' ? await signIn(email, password) : await signUp(email, password);
+      if (result.error) setMessage(result.error);
+      else if (result.message) setMessage(result.message);
+      else {
+        setAuthOpen(false);
+        setPassword('');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const presets = BALL_PRESET_META;
+
+  return (
+    <div className="min-h-[100dvh]">
+      <header className="app-topbar sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-[var(--hairline-soft)] px-4 py-3 backdrop-blur-md md:px-6">
+        <div className="flex items-center gap-3">
+          <Link href="/" className="icon-btn" aria-label="Back to landing page">
+            <ArrowLeft size={15} />
+          </Link>
+          <BrandMark size={24} />
+          <span className="font-display text-sm uppercase tracking-[0.2em]">{brand.name}</span>
+          <span className="hidden text-[0.65rem] uppercase tracking-[0.16em] text-[var(--faint)] sm:inline">Settings</span>
+        </div>
+        <div className="flex gap-1">
+          <Link href="/chat" className="btn-ghost !hidden !px-3 !py-1.5 !text-[0.7rem] sm:!inline-flex">
+            Workspace
+          </Link>
+          <Link href="/images" className="btn-ghost !hidden !px-3 !py-1.5 !text-[0.7rem] sm:!inline-flex">
+            Image Studio
+          </Link>
+        </div>
+      </header>
+
+      <main className="settings-page">
+        <h1 className="display text-4xl">Settings</h1>
+        <p className="mt-3 text-sm text-[var(--muted)]">
+          Tune the visual core, motion and account. Changes apply immediately and stay in this browser.
+        </p>
+
+        <section className="settings-section" aria-labelledby="appearance-title">
+          <h2 id="appearance-title">Appearance</h2>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Theme</p>
+              <p>Dark is the intended cinema. Light is a warm paper equivalent.</p>
+            </div>
+            <div className="flex gap-2">
+              {(['dark', 'light'] as const).map((theme) => (
+                <button
+                  key={theme}
+                  type="button"
+                  className="chip capitalize"
+                  data-active={settings.theme === theme}
+                  onClick={() => update({ theme })}
+                >
+                  {theme}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-5 flex flex-col gap-4 sm:flex-row sm:items-start">
+            <div className="h-28 w-28 flex-none self-center overflow-hidden rounded-full border border-[var(--hairline)] sm:self-start">
+              <Ball
+                preset={settings.preset}
+                theme={settings.theme}
+                particleCount={4000}
+                speed={1}
+                interactive={false}
+                intro
+                paused={reducedMotion}
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm">Crystalized core preset</p>
+              <p className="mt-1 text-[0.7rem] text-[var(--faint)]">
+                Select one of the eight original presets. Ember is the Emberline default.
+              </p>
+              <div className="preset-grid">
+                {presets.map((preset) => (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    className="preset"
+                    data-active={settings.preset === preset.name}
+                    onClick={() => update({ preset: preset.name })}
+                  >
+                    <span className="swatch" style={{ background: preset.color, color: preset.color }} />
+                    <span className="capitalize">{preset.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-section" aria-labelledby="motion-title">
+          <h2 id="motion-title">Motion and performance</h2>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Animation quality</p>
+              <p>Auto adapts particle counts to screen size and device pixel ratio.</p>
+            </div>
+            <div className="chip-row !mt-0">
+              {QUALITIES.map((quality) => (
+                <button
+                  key={quality.value}
+                  type="button"
+                  className="chip"
+                  data-active={settings.quality === quality.value}
+                  onClick={() => update({ quality: quality.value })}
+                >
+                  {quality.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Reduced motion</p>
+              <p>Turns off the intro, orb motion and reveal animations. The system preference is always respected.</p>
+            </div>
+            <button
+              type="button"
+              className="toggle"
+              data-on={settings.reducedMotion}
+              aria-pressed={settings.reducedMotion}
+              aria-label="Toggle reduced motion"
+              onClick={() => update({ reducedMotion: !settings.reducedMotion })}
+            />
+          </div>
+        </section>
+
+        <section className="settings-section" aria-labelledby="account-title">
+          <h2 id="account-title">Account</h2>
+          {!authEnabled ? (
+            <p className="notice mt-3">
+              Authentication is not configured on this deployment. Guest mode keeps conversations in this
+              browser only. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to enable accounts.
+            </p>
+          ) : user ? (
+            <>
+              <div className="settings-row">
+                <div>
+                  <p className="label m-0">{user.email}</p>
+                  <p>Conversations and image records are stored in Supabase under this account.</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="btn-ghost !text-xs" onClick={() => void exportData()}>
+                    <Download size={13} />
+                    Export data
+                  </button>
+                  <button type="button" className="btn-ghost !text-xs" onClick={() => void removeAccount()}>
+                    <Trash2 size={13} />
+                    Delete account
+                  </button>
+                  <button type="button" className="btn-ghost !text-xs" onClick={() => void signOut()}>
+                    <LogOut size={13} />
+                    Sign out
+                  </button>
+                </div>
+              </div>
+              {accountMessage ? (
+                <p className="mt-2 text-[0.7rem] text-[var(--muted)]">{accountMessage}</p>
+              ) : null}
+            </>
+          ) : (
+            <div className="settings-row">
+              <div>
+                <p className="label m-0">Not signed in</p>
+                <p>Sign in to keep history across devices. Guest history stays local.</p>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost !text-xs"
+                onClick={() => {
+                  setAuthOpen(true);
+                  setMessage(null);
+                }}
+              >
+                <LogIn size={13} />
+                Sign in
+              </button>
+            </div>
+          )}
+        </section>
+
+        <section className="settings-section" aria-labelledby="providers-title">
+          <h2 id="providers-title">Providers and capabilities</h2>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Inference</p>
+              <p>Model API keys are held by the backend only.</p>
+            </div>
+            <button
+              type="button"
+              className="btn-ghost !px-3 !py-1.5 !text-[0.68rem]"
+              onClick={() => void loadProviders(true)}
+              disabled={providersBusy}
+            >
+              <RefreshCw size={12} className={providersBusy ? 'animate-spin' : ''} />
+              Check providers
+            </button>
+          </div>
+          {Object.entries(providers).length ? (
+            <div className="mt-3 grid gap-2 sm:grid-cols-3">
+              {Object.entries(providers).map(([name, status]) => (
+                <div
+                  key={name}
+                  className="rounded-lg border border-[var(--hairline-soft)] p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="m-0 text-[0.72rem] font-medium capitalize">{name}</p>
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{
+                        background: status.available
+                          ? 'var(--apricot)'
+                          : status.configured
+                            ? '#e8806a'
+                            : 'var(--faint)',
+                      }}
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <p className="mt-1 text-[0.66rem] text-[var(--muted)]">
+                    {status.available
+                      ? 'Available'
+                      : status.configured
+                        ? 'Configured · unverified'
+                        : 'Not configured'}
+                  </p>
+                  <p className="mt-1 text-[0.62rem] text-[var(--faint)]">
+                    {status.capabilities.join(' · ') || 'No capabilities reported'}
+                  </p>
+                  {status.models.length ? (
+                    <p className="mt-1 text-[0.62rem] text-[var(--faint)]">
+                      {status.models.map((item) => item.id).join(', ')}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-3 text-[0.68rem] text-[var(--faint)]">
+              Provider health is unavailable. Keys are configured on the backend only.
+            </p>
+          )}
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Model list</p>
+              <p>{models.map((model) => `${model.label} (${model.provider}${model.vision ? ', vision' : ''})`).join(' · ') || 'No model is enabled.'}</p>
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Provider fallback</p>
+              <p>If the selected provider fails before any text arrives, try another configured provider. The answer shows the provider that was used.</p>
+            </div>
+            <button
+              type="button"
+              className="toggle"
+              data-on={settings.allowFallback}
+              aria-pressed={settings.allowFallback}
+              aria-label="Toggle provider fallback"
+              onClick={() => update({ allowFallback: !settings.allowFallback })}
+            />
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Image generation</p>
+              <p>Cloudflare Workers AI · FLUX.1 schnell</p>
+            </div>
+            <span className="text-xs text-[var(--muted)]">
+              {config ? (config.image_generation_enabled ? 'Configured' : 'Not configured') : 'Checking…'}
+            </span>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Document OCR</p>
+              <p>Self-hosted Tesseract 5 and PyMuPDF on the backend.</p>
+            </div>
+            <span className="flex items-center gap-1 text-xs text-[var(--muted)]">
+              {config?.ocr_enabled ? <Check size={13} className="text-[var(--apricot)]" /> : null}
+              {config ? (config.ocr_enabled ? 'Available' : 'Engine unavailable') : 'Checking…'}
+            </span>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">History storage</p>
+              <p>Supabase PostgreSQL with Row Level Security.</p>
+            </div>
+            <span className="text-xs text-[var(--muted)]">
+              {config ? (config.persistence_enabled ? 'Cloud storage on' : 'Guest mode') : 'Checking…'}
+            </span>
+          </div>
+        </section>
+
+        <section className="settings-section" aria-labelledby="about-title">
+          <h2 id="about-title">About and privacy</h2>
+          <p className="mt-2 text-[0.8rem] leading-relaxed text-[var(--muted)]">
+            {brand.name} is an independent AI workspace. Free-tier model providers may use submitted content
+            to improve their products. Read the{' '}
+            <Link href="/privacy" className="text-[var(--apricot)] underline">
+              privacy and third-party notice
+            </Link>{' '}
+            before you share sensitive material.
+          </p>
+          <div className="settings-row mt-2">
+            <span className="label">Application version</span>
+            <span className="text-xs text-[var(--muted)]">{config?.version ?? '1.0.0'}</span>
+          </div>
+          <div className="settings-row">
+            <span className="label">API service</span>
+            <span className="text-xs text-[var(--muted)]">{config?.app_name ?? 'Emberline API'}</span>
+          </div>
+        </section>
+      </main>
+
+      <Dialog open={authOpen} title={mode === 'signin' ? 'Sign in' : 'Create an account'} onClose={() => setAuthOpen(false)}>
+        <form onSubmit={(event) => void submit(event)}>
+          <div className="field">
+            <label htmlFor="settings-email">Email</label>
+            <input id="settings-email" type="email" className="input" value={email} onChange={(event) => setEmail(event.target.value)} required />
+          </div>
+          <div className="field">
+            <label htmlFor="settings-password">Password</label>
+            <input
+              id="settings-password"
+              type="password"
+              className="input"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              minLength={6}
+              required
+            />
+          </div>
+          {message ? <p className="mt-3 text-xs text-[#f0b4a6]">{message}</p> : null}
+          <button type="submit" className="btn-primary mt-4 w-full" disabled={busy}>
+            {busy ? 'Working…' : mode === 'signin' ? 'Sign in' : 'Create account'}
+          </button>
+        </form>
+        <button
+          type="button"
+          className="mt-3 w-full text-center text-[0.72rem] text-[var(--muted)] underline"
+          onClick={() => setMode(mode === 'signin' ? 'signup' : 'signin')}
+        >
+          {mode === 'signin' ? 'Need an account? Sign up' : 'Already have an account? Sign in'}
+        </button>
+      </Dialog>
+    </div>
+  );
+}

@@ -79,6 +79,7 @@ export default function Landing() {
 
   useEffect(() => {
     if (reducedMotion) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot reduced-motion gate on mount
       setIntroDone(true);
       return;
     }

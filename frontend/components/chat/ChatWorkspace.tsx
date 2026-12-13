@@ -146,6 +146,7 @@ export function ChatWorkspace() {
 
   useEffect(() => {
     if (remoteHistory) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- initial history load on mount
       void loadRemoteList();
     } else {
       const local = loadConversations();

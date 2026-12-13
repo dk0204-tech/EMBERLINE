@@ -1248,6 +1248,7 @@ const GlassSurface = ({
   const foldedRef = useRef('');
   const stampRef = useRef(0);
   const settingsRef = useRef<GlassSettings | null>(null);
+  // eslint-disable-next-line react-hooks/refs -- latest-ref pattern: the WebGL loop reads current settings without re-subscribing
   settingsRef.current = {
     backdrop,
     displace,
@@ -1356,6 +1357,7 @@ const GlassSurface = ({
 
   useEffect(() => {
     const measure = () => setDensity(window.devicePixelRatio || 1);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time engine/density measurement on mount
     setEngine(readEngine());
     measure();
     window.addEventListener('resize', measure);
@@ -1364,6 +1366,7 @@ const GlassSurface = ({
 
   useEffect(() => {
     const node = backdropNode(backdrop);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- classify the backdrop node once it is available after mount
     setKind(
       !node
         ? 'none'
@@ -1509,6 +1512,7 @@ const GlassSurface = ({
     try {
       return createMirror(glass, host, pick, () => setMirrorFailed(true));
     } catch {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- mirror setup failure is reported when creation throws after mount
       setMirrorFailed(true);
       return undefined;
     }

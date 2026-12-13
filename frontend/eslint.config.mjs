@@ -7,17 +7,14 @@ const eslintConfig = defineConfig([
   ...nextTs,
   {
     rules: {
+      // Kept disabled exactly as in the previous .eslintrc.json: plain <img>
+      // elements are an accepted pattern in this project.
       '@next/next/no-img-element': 'off',
-      // These two rules were newly introduced by eslint-plugin-react-hooks v7,
-      // which ships inside eslint-config-next@16. They were never part of this
-      // project's lint baseline (eslint-config-next@15 used react-hooks v5) and
-      // they flag pre-existing, intentional patterns: SSR-safe hydration effects
-      // (localStorage/media-query initialisation) and "latest ref" assignments
-      // in the WebGL components. Enabling them would require invasive rewrites
-      // of working code, which is out of scope for this dependency migration.
-      // All other previously enforced checks remain enabled.
-      'react-hooks/refs': 'off',
-      'react-hooks/set-state-in-effect': 'off',
+      // react-hooks/refs and react-hooks/set-state-in-effect (new in
+      // eslint-plugin-react-hooks v7, which ships with eslint-config-next@16)
+      // are intentionally left ENABLED here. The handful of pre-existing
+      // patterns that genuinely require them are excepted line-by-line in the
+      // source files with documented `eslint-disable-next-line` comments.
     },
   },
   // Override default ignores of eslint-config-next.

@@ -19,6 +19,7 @@ from app.core.concurrency import acquire_lease, release_lease, start_renewal
 from app.core.config import get_settings
 from app.core.errors import AppError, ProviderError
 from app.core.rate_limit import enforce_rate
+from app.database.legacy_image import read_legacy_image_base64
 from app.database.models import GeneratedImage, Profile, UsageRecord
 from app.database.session import get_session, persistence_available, session_scope
 from app.providers.images import ImageProvider
@@ -115,7 +116,11 @@ async def _existing_response(
                     created=row.created_at.isoformat(),
                     url=url,
                 )
-        if row.image_base64:
+        # Transitional fallback: serve the legacy payload while the staged
+        # column still exists; returns None once migration 0004 drops it.
+        async with session_scope() as session:
+            legacy = await read_legacy_image_base64(session, row.id)
+        if legacy:
             return _response(
                 image_id=row.id,
                 prompt=row.prompt,
@@ -126,7 +131,7 @@ async def _existing_response(
                 provider=row.provider,
                 status=row.status,
                 created=row.created_at.isoformat(),
-                legacy_base64=row.image_base64,
+                legacy_base64=legacy,
             )
     raise AppError(
         "generation_failed_before",
@@ -375,39 +380,60 @@ async def image_history(
         .order_by(GeneratedImage.created_at.desc())
         .limit(24)
     )
+    # Materialise the rows before any legacy read: reading the staged column
+    # may roll this session back once migration 0004 has dropped it, which
+    # would expire the ORM instances still waiting to be processed.
+    entries = [
+        (
+            row.id,
+            row.prompt,
+            row.mime,
+            row.width,
+            row.height,
+            row.model,
+            row.provider,
+            row.status,
+            row.created_at.isoformat(),
+            row.storage_path,
+        )
+        for row in rows.scalars().all()
+    ]
     images: list[ImageGenerateResponse] = []
-    for row in rows.scalars().all():
-        if row.storage_path:
-            url = await storage.signed_url(user.id, row.storage_path)
+    for image_id, prompt, mime, width, height, model, provider, status, created, storage_path in entries:
+        if storage_path:
+            url = await storage.signed_url(user.id, storage_path)
             if url:
                 images.append(
                     _response(
-                        image_id=row.id,
-                        prompt=row.prompt,
-                        mime=row.mime,
-                        width=row.width,
-                        height=row.height,
-                        model=row.model,
-                        provider=row.provider,
-                        status=row.status,
-                        created=row.created_at.isoformat(),
+                        image_id=image_id,
+                        prompt=prompt,
+                        mime=mime,
+                        width=width,
+                        height=height,
+                        model=model,
+                        provider=provider,
+                        status=status,
+                        created=created,
                         url=url,
                     )
                 )
                 continue
-        if row.image_base64:
+        # Transitional fallback: serve the legacy payload while the staged
+        # column still exists; returns None once migration 0004 drops it.
+        legacy = await read_legacy_image_base64(session, image_id)
+        if legacy:
             images.append(
                 _response(
-                    image_id=row.id,
-                    prompt=row.prompt,
-                    mime=row.mime,
-                    width=row.width,
-                    height=row.height,
-                    model=row.model,
-                    provider=row.provider,
-                    status=row.status,
-                    created=row.created_at.isoformat(),
-                    legacy_base64=row.image_base64,
+                    image_id=image_id,
+                    prompt=prompt,
+                    mime=mime,
+                    width=width,
+                    height=height,
+                    model=model,
+                    provider=provider,
+                    status=status,
+                    created=created,
+                    legacy_base64=legacy,
                 )
             )
     return ImageHistoryResponse(images=images)

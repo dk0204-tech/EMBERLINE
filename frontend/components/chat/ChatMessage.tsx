@@ -80,7 +80,6 @@ export function ChatMessage({
         {message.images?.length ? (
           <div className="msg-images">
             {message.images.map((image, index) => (
-              // eslint-disable-next-line @next/next/no-img-element
               <img
                 key={`${message.id}-${index}`}
                 src={image.url || `data:${image.mime};base64,${image.data}`}

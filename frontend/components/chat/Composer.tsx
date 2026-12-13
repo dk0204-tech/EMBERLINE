@@ -44,6 +44,7 @@ export function Composer({
 
   useEffect(() => {
     if (!draft) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sync the external draft prop into the editor after mount
     setValue(draft);
     onDraftUsed?.();
     textareaRef.current?.focus();
@@ -124,7 +125,6 @@ export function Composer({
             {images.length > 0 ? (
               <div className="attachment-row">
                 {images.map((image, index) => (
-                  // eslint-disable-next-line @next/next/no-img-element
                   <div className="attachment-chip" key={`${image.mime}-${index}`}>
                     <img src={`data:${image.mime};base64,${image.data}`} alt="" />
                     <span>Image {index + 1}</span>

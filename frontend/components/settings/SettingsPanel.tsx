@@ -55,6 +55,7 @@ export function SettingsPanel() {
   useEffect(() => {
     api.publicConfig().then(setConfig).catch(() => undefined);
     api.models().then((data) => setModels(data.models)).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- initial provider fetch on mount
     void loadProviders();
   }, []);
 

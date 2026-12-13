@@ -24,6 +24,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
   const messagesRef = useRef<ChatMessage[]>([]);
   const onExchangeRef = useRef(onExchange);
   const documentIdsRef = useRef<string[]>([]);
+  // eslint-disable-next-line react-hooks/refs -- latest-ref pattern: streaming effects read the most recent callback without re-subscribing
   onExchangeRef.current = onExchange;
 
   useEffect(() => {

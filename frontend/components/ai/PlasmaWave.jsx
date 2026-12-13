@@ -303,6 +303,7 @@ export default function PlasmaWave({
     dpr
   };
   const settingsRef = useRef(settings);
+  // eslint-disable-next-line react-hooks/refs -- latest-ref pattern: the render loop reads current settings without re-subscribing
   settingsRef.current = settings;
 
   useEffect(() => {

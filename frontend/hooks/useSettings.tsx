@@ -43,6 +43,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       const raw = window.localStorage.getItem(SETTINGS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<AppSettings>;
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- storage is read after mount to avoid an SSR hydration mismatch
         setSettings((current) => ({ ...current, ...parsed }));
       }
     } catch {

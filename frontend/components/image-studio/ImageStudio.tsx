@@ -295,7 +295,6 @@ export function ImageStudio() {
                   />
                 </div>
               ) : (
-                // eslint-disable-next-line @next/next/no-img-element
                 <img src={dataUrl(current)} alt={current.prompt} className="absolute inset-0 h-full w-full object-contain p-4" />
               )
             ) : (

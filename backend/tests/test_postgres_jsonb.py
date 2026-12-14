@@ -153,14 +153,13 @@ async def _seed(factory, user: str, name: str, texts: list[str]) -> str:
 
 async def test_embedding_column_is_jsonb(migrated_engine) -> None:
     async with migrated_engine.connect() as conn:
-        row = (
-            await conn.execute(
-                text(
-                    "SELECT data_type, udt_name FROM information_schema.columns "
-                    "WHERE table_name='document_embeddings' AND column_name='embedding'"
-                )
-            ).fetchone()
+        result = await conn.execute(
+            text(
+                "SELECT data_type, udt_name FROM information_schema.columns "
+                "WHERE table_name='document_embeddings' AND column_name='embedding'"
+            )
         )
+    row = result.fetchone()
     assert row is not None
     # PostgreSQL reports JSONB as data_type='jsonb' (udt_name='jsonb').
     assert row[0] == "jsonb" or row[1] == "jsonb"

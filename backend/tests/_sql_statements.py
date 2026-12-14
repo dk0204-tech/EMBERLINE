@@ -10,7 +10,7 @@ import re
 
 
 def extract_sql_statements(raw: str) -> list[str]:
-    up_match = re.search(r"--\s*\+goose Up(.*?)--\s*\+goose Down", raw, re.S)
+    up_match = re.search(r"--\s*\+goose Up\b(.*?)--\s*\+goose Down\b", raw, re.S)
     up = up_match.group(1) if up_match else raw
     statements: list[str] = []
     buf: list[str] = []
@@ -18,7 +18,7 @@ def extract_sql_statements(raw: str) -> list[str]:
     n = len(up)
     while i < n:
         if up.startswith("--", i):
-            end = up.find(chr(10), i)
+            end = up.find("\n", i)
             i = n if end == -1 else end
             continue
         if up.startswith("/*", i):

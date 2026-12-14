@@ -86,6 +86,18 @@ class Settings(BaseSettings):
     global_concurrent_generations: int = 8
     image_lease_seconds: int = 240
 
+    # Embedding configuration (one explicit model, not auto-selected).
+    # ``embedding_dimensions`` is required before production indexing.
+    # When it is None the embedding service fails closed with
+    # ``embedding_dimensions_not_configured`` and hybrid search falls back
+    # to lexical retrieval. An unknown dimension is never treated as 384.
+    # For sentence-transformers/all-MiniLM-L6-v2 the live-verified values are
+    # revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41 and dimension 384;
+    # an operator using that model must pin both explicitly.
+    embedding_model_id: str = ""
+    embedding_revision: str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+    embedding_dimensions: int | None = None
+
     allowed_origins_list: list[str] = Field(default_factory=list)
 
     def model_post_init(self, __context: object) -> None:

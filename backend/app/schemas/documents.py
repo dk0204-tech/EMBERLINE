@@ -72,6 +72,7 @@ class DocumentIngestResponse(DocumentSummary):
 class DocumentSearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=1000)
     document_ids: list[str] = Field(default_factory=list, max_length=20)
+    mode: str = Field(default="lexical", pattern=r"^(lexical|semantic|hybrid)$")
 
 
 class DocumentHit(BaseModel):
@@ -87,3 +88,59 @@ class DocumentSearchResponse(BaseModel):
     hits: list[DocumentHit]
     searched_documents: int
     retrieval: str = "full_text"
+
+
+class EmbedRequest(BaseModel):
+    embedding_model_id: str | None = Field(default=None, max_length=200)
+
+
+class EmbedResponse(BaseModel):
+    document_id: str
+    chunk_count: int
+    model_id: str
+    dimensions: int
+
+
+class CollectionCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class CollectionRename(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+
+
+class CollectionDocuments(BaseModel):
+    document_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
+class CollectionSummary(BaseModel):
+    id: str
+    name: str
+    document_ids: list[str] = Field(default_factory=list)
+
+
+class CollectionList(BaseModel):
+    collections: list[CollectionSummary]
+
+
+class CollectionSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=1000)
+    mode: str = Field(default="lexical", pattern=r"^(lexical|semantic|hybrid)$")
+
+
+class RerankPassage(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=8000)
+    filename: str | None = Field(default=None, max_length=160)
+    page: int | None = None
+
+
+class RerankRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=1000)
+    passages: list[RerankPassage] = Field(min_length=1, max_length=50)
+
+
+class RerankResponse(BaseModel):
+    results: list[RerankPassage]
+    reranked: bool = False
+

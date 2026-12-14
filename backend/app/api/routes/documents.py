@@ -14,22 +14,49 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.rate_limit import enforce_rate
 from app.core.security import sniff_image, validate_upload
-from app.database.models import Document, DocumentChunk
+from app.database.models import (
+    Document,
+    DocumentChunk,
+    DocumentCollection,
+)
 from app.database.session import get_session, persistence_available, session_scope
 from app.providers.base import ImageInput
+from app.providers.embeddings import EmbeddingService
 from app.providers.router import ModelRouter
 from app.schemas.documents import (
+    CollectionCreate,
+    CollectionDocuments,
+    CollectionList,
+    CollectionRename,
+    CollectionSearchRequest,
+    CollectionSummary,
     DocumentIngestResponse,
     DocumentList,
     DocumentSearchRequest,
     DocumentSearchResponse,
     DocumentSummary,
+    EmbedResponse,
     OcrResult,
+    RerankRequest,
+    RerankResponse,
     VisionResult,
 )
 from app.services.conversations import ensure_profile
 from app.services.document_index import chunk_pages, search_chunks
 from app.services.ocr import extract_document
+from app.services.reranking import RerankingService
+from app.services.semantic_index import (
+    add_documents_to_collection,
+    create_collection,
+    delete_collection,
+    hybrid_search,
+    index_document,
+    list_collections,
+    remove_documents_from_collection,
+    rename_collection,
+    search_collection,
+    semantic_search,
+)
 
 logger = logging.getLogger("emberline.documents")
 router = APIRouter(tags=["documents"])
@@ -179,7 +206,7 @@ async def ingest_document(
             mime=document.mime,
             page_count=document.page_count,
             char_count=document.char_count,
-            chunk_count=document.chunk_count,
+            chunk_count=len(chunks),
             created_at=document.created_at.isoformat(),
             engine=extracted.engine,
             truncated=extracted.truncated or over_limit,
@@ -219,24 +246,167 @@ async def list_documents(
     )
 
 
+async def _search(session: AsyncSession, user_id: str, payload: DocumentSearchRequest):
+    settings = get_settings()
+    if payload.mode == "lexical":
+        return await search_chunks(
+            session, user_id, payload.query, payload.document_ids, limit=settings.retrieval_chunks
+        )
+    service = EmbeddingService(settings)
+    if payload.mode == "semantic":
+        return await semantic_search(
+            session, user_id, payload.query, service, settings, payload.document_ids, settings.retrieval_chunks
+        )
+    return await hybrid_search(
+        session, user_id, payload.query, service, settings, payload.document_ids, settings.retrieval_chunks
+    )
+
+
 @router.post("/api/v1/documents/search", response_model=DocumentSearchResponse)
 async def search_document(
     payload: DocumentSearchRequest,
     user: AuthUser = Depends(user_required),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentSearchResponse:
-    hits, method = await search_chunks(
-        session,
-        user.id,
-        payload.query,
-        payload.document_ids,
-        limit=get_settings().retrieval_chunks,
-    )
+    hits, method = await _search(session, user.id, payload)
     statement = select(func.count(Document.id)).where(Document.user_id == user.id)
     if payload.document_ids:
         statement = statement.where(Document.id.in_(payload.document_ids))
     count = int((await session.execute(statement)).scalar_one())
     return DocumentSearchResponse(hits=hits, searched_documents=count, retrieval=method)
+
+
+@router.post("/api/v1/documents/{document_id}/embed", response_model=EmbedResponse)
+async def embed_document(
+    document_id: str,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> EmbedResponse:
+    document = await session.get(Document, document_id)
+    if document is None or document.user_id != user.id:
+        raise AppError("document_not_found", "Document not found.", 404)
+    settings = get_settings()
+    service = EmbeddingService(settings)
+    if not service.configured:
+        raise AppError(
+            "embedding_not_configured",
+            "No embedding model is configured on the server. Set EMBEDDING_MODEL_ID.",
+            503,
+        )
+    embedded_count, model_id, dimensions = await index_document(
+        session, user.id, document.id, service, settings
+    )
+    return EmbedResponse(
+        document_id=document.id,
+        chunk_count=embedded_count,
+        model_id=model_id,
+        dimensions=dimensions,
+    )
+
+
+async def _collection_response(session: AsyncSession, user_id: str, collection_id: str) -> CollectionSummary:
+    from app.services.semantic_index import collection_document_ids
+
+    collection = await session.get(DocumentCollection, collection_id)
+    if collection is None or collection.user_id != user_id:
+        raise AppError("collection_not_found", "Collection not found.", 404)
+    ids = await collection_document_ids(session, user_id, collection_id)
+    return CollectionSummary(id=collection.id, name=collection.name, document_ids=ids)
+
+
+@router.post("/api/v1/collections", response_model=CollectionSummary)
+async def collection_create_route(
+    payload: CollectionCreate,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> CollectionSummary:
+    collection = await create_collection(session, user.id, payload.name)
+    return CollectionSummary(id=collection.id, name=collection.name, document_ids=[])
+
+
+@router.get("/api/v1/collections", response_model=CollectionList)
+async def collection_list_route(
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> CollectionList:
+    rows = await list_collections(session, user.id)
+    summaries = []
+    for row in rows:
+        summaries.append(await _collection_response(session, user.id, row.id))
+    return CollectionList(collections=summaries)
+
+
+@router.patch("/api/v1/collections/{collection_id}", response_model=CollectionSummary)
+async def collection_rename_route(
+    collection_id: str,
+    payload: CollectionRename,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> CollectionSummary:
+    await rename_collection(session, user.id, collection_id, payload.name)
+    return await _collection_response(session, user.id, collection_id)
+
+
+@router.delete("/api/v1/collections/{collection_id}", status_code=204)
+async def collection_delete_route(
+    collection_id: str,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> None:
+    await delete_collection(session, user.id, collection_id)
+
+
+@router.post("/api/v1/collections/{collection_id}/documents", response_model=CollectionSummary)
+async def collection_add_route(
+    collection_id: str,
+    payload: CollectionDocuments,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> CollectionSummary:
+    await add_documents_to_collection(session, user.id, collection_id, payload.document_ids)
+    return await _collection_response(session, user.id, collection_id)
+
+
+@router.delete("/api/v1/collections/{collection_id}/documents", response_model=CollectionSummary)
+async def collection_remove_route(
+    collection_id: str,
+    payload: CollectionDocuments,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> CollectionSummary:
+    await remove_documents_from_collection(session, user.id, collection_id, payload.document_ids)
+    return await _collection_response(session, user.id, collection_id)
+
+
+@router.post("/api/v1/collections/{collection_id}/search", response_model=DocumentSearchResponse)
+async def collection_search_route(
+    collection_id: str,
+    payload: CollectionSearchRequest,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> DocumentSearchResponse:
+    settings = get_settings()
+    service = EmbeddingService(settings)
+    hits, method, count = await search_collection(
+        session,
+        user.id,
+        collection_id,
+        payload.query,
+        service,
+        settings,
+        mode=payload.mode,
+        limit=settings.retrieval_chunks,
+    )
+    return DocumentSearchResponse(hits=hits, searched_documents=count, retrieval=method)
+
+
+@router.post("/api/v1/rerank", response_model=RerankResponse)
+async def rerank_route(
+    payload: RerankRequest,
+    user: AuthUser = Depends(user_required),
+) -> RerankResponse:
+    service = RerankingService(get_settings())
+    return await service.rerank(payload.query, payload.passages)
 
 
 @router.delete("/api/v1/documents/{document_id}", status_code=204)

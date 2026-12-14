@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, JSON, String, Text, UniqueConstraint, Uuid, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -163,6 +164,69 @@ class DocumentChunk(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("ix_document_chunks_document_page", "document_id", "page", "chunk_index"),)
+
+
+class DocumentEmbedding(Base):
+    """One embedding per chunk per configured embedding model.
+
+    The active model is fixed by server settings (``embedding_model_id`` /
+    ``embedding_revision`` / ``embedding_dimensions``). An embedding is only
+    compared with vectors of the same model and dimension. The vector is
+    stored as a JSON array so it works without the pgvector extension.
+    """
+
+    __tablename__ = "document_embeddings"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    chunk_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("document_chunks.id", ondelete="CASCADE"), index=True
+    )
+    document_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    model_id: Mapped[str] = mapped_column(String(200))
+    revision: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    dimensions: Mapped[int] = mapped_column(default=0)
+    embedding: Mapped[list[float]] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("chunk_id", "model_id", name="uq_document_embeddings_chunk_model"),
+        Index("ix_document_embeddings_user_doc_model", "user_id", "document_id", "model_id"),
+    )
+
+
+class DocumentCollection(Base):
+    """A named group of a user's own documents. Stores references only."""
+
+    __tablename__ = "document_collections"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class CollectionDocument(Base):
+    """Membership row. Both sides stay with the same user (checked on write)."""
+
+    __tablename__ = "collection_documents"
+
+    collection_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("document_collections.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class RateCounter(Base):

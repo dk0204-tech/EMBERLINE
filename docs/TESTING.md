@@ -30,6 +30,7 @@ Coverage:
 | Private storage paths and signed URLs | `tests/test_storage.py` |
 | Image adapter and quota mapping | `tests/test_images.py` |
 | Auth and conversation isolation | `tests/test_auth.py`, `tests/test_conversations.py` |
+| Audio validation, adapters, routing, routes, rate limits, ownership | `tests/test_audio.py` |
 
 The suite uses `httpx.MockTransport` for provider HTTP and SQLite for database semantics. It does not test PostgreSQL RLS, real Supabase tokens or live model responses.
 

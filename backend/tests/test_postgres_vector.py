@@ -133,7 +133,7 @@ async def test_migrations_vector_insert_and_ownership(pg_dsn: str) -> None:
         for fname in ("001_create_pgvector_and_embeddings.sql", "002_create_collections.sql"):
             raw = (migrations_dir / fname).read_text(encoding="utf-8")
             up_sql = raw.split("+goose Up")[1].split("+goose Down")[0]
-            for statement in up_sql.split(";"):
+            for statement in _extract_sql_statements(up_sql):
                 cleaned = statement.strip()
                 if not cleaned or cleaned.startswith("--"):
                     # Strip leading comment lines but keep the real statement.

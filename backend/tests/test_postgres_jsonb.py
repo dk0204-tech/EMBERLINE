@@ -27,6 +27,9 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from _sql_statements import extract_sql_statements
 
 from app.core.config import Settings
 from app.database.base import Base
@@ -84,91 +87,10 @@ class Fake(EmbeddingService):
     async def embed_texts(self, texts):
         return [self._v[t] for t in texts]
 
-def _extract_sql_statements(raw: str) -> list[str]:
-    """Extract executable SQL statements from a Goose migration file.
-
-    Rules:
-    - Goose markers ``+goose Up`` / ``+goose Down`` delimit the section.
-    - Statements are separated by semicolons that are *not* inside
-      line comments (``-- ...``) or block comments (``/* ... */``),
-      or inside single-quoted PostgreSQL dollar-quoted strings.
-    - The function returns only the executable statement text,
-      preserving order.
-    """
-    up = raw.split("+goose Up")[1].split("+goose Down")[0]
-    statements: list[str] = []
-    current: list[str] = []
-    i = 0
-    while i < len(up):
-        ch = up[i]
-        # Track single-quoted strings (escape ``\`` inside quotes)
-        if ch == "'":
-            current.append(ch)
-            i += 1
-            while i < len(up):
-                c = up[i]
-                if c == "\\":
-                    if i + 1 < len(up):
-                        current.append(up[i:i+2])
-                        i += 2
-                        continue
-                if c == "'":
-                    current.append(c)
-                    i += 1
-                    break
-                current.append(c)
-                i += 1
-            continue
-        # Track PostgreSQL dollar-quoted strings: $$ ... $tag$ ...
-        if ch == "$" and i + 1 < len(up) and up[i+1] == "$":
-            j = i + 2
-            tag_start = j
-            while j < len(up) - 1:
-                if up[j:j+1] == "$" and j + 1 < len(up) and up[j+1:j+2].isalpha():
-                    k = j + 2
-                    tag = up[tag_start:j+1]
-                    close = up.find(f"${tag[1:]}$", k)
-                    if close != -1:
-                        i = close + len(f"${tag[1:]}$")
-                        break
-                j += 1
-            else:
-                i = j
-            continue
-        # Track line comments -- ...
-        if ch == "-" and i + 1 < len(up) and up[i+1] == "-":
-            while i < len(up) and up[i] != "\n":
-                i += 1
-            continue
-        # Track block comments /* ... */
-        if ch == "/" and i + 1 < len(up) and up[i+1] == "*":
-            i += 2
-            while i < len(up) - 1:
-                if up[i] == "*" and up[i+1] == "/":
-                    i += 2
-                    break
-                i += 1
-            continue
-        # Semicolon outside comments/strings ends the current statement
-        if ch == ";":
-            stmt = "".join(current).strip()
-            if stmt:
-                statements.append(stmt)
-            current = []
-            i += 1
-            continue
-        current.append(ch)
-        i += 1
-    # Last statement (no trailing semicolon)
-    stmt = "".join(current).strip()
-    if stmt:
-        statements.append(stmt)
-    return statements
-
-@pytest_asyncio.fixture(scope="module")
+@pytest_asyncio.fixture(scope="function")
 async def migrated_engine():
     """Create baseline tables via ORM, drop Phase 8 tables, run real migrations."""
-    engine = create_async_engine(ASYNC_URL)
+    engine = create_async_engine(ASYNC_URL, poolclass=NullPool)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
@@ -203,7 +125,7 @@ async def migrated_engine():
             await conn.execute(text(stmt))
         for fname in ("001_create_pgvector_and_embeddings.sql", "002_create_collections.sql"):
             raw = (migrations_dir / fname).read_text(encoding="utf-8")
-            for stmt in _extract_sql_statements(raw):
+            for stmt in extract_sql_statements(raw):
                 await conn.execute(text(stmt))
         # Re-grant after migration DDL.
         await conn.execute(
@@ -212,7 +134,7 @@ async def migrated_engine():
     yield engine
     await engine.dispose()
 
-@pytest_asyncio.fixture(scope="module")
+@pytest_asyncio.fixture(scope="function")
 async def factory(migrated_engine):
     return async_sessionmaker(migrated_engine, expire_on_commit=False)
 

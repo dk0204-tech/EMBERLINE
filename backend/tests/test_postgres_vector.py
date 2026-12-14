@@ -20,6 +20,10 @@ from pathlib import Path
 
 import asyncpg
 import pytest
+import pytest_asyncio
+from sqlalchemy.pool import NullPool
+
+from _sql_statements import extract_sql_statements
 
 from app.core.config import Settings
 from app.database.base import Base
@@ -60,7 +64,7 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture(scope="module")
+@pytest_asyncio.fixture(scope="function")
 async def pg_dsn():
     """Start a disposable PostgreSQL in a temp dir; stop it after the module."""
     tmp = Path(tempfile.mkdtemp(prefix="emberline-pg-"))
@@ -120,7 +124,7 @@ async def test_migrations_vector_insert_and_ownership(pg_dsn: str) -> None:
     # Migration 001 expects profiles/documents/document_chunks to exist, so
     # create the pre-existing tables via ORM first, then run the SQL files.
     engine_url = pg_dsn.replace("postgresql://", "postgresql+asyncpg://")
-    engine = create_async_engine(engine_url)
+    engine = create_async_engine(engine_url, poolclass=NullPool)
     async with engine.begin() as ac:
         await ac.run_sync(Base.metadata.create_all)
         # Drop the ORM-created embedding/collection tables so the migration
@@ -133,7 +137,7 @@ async def test_migrations_vector_insert_and_ownership(pg_dsn: str) -> None:
         for fname in ("001_create_pgvector_and_embeddings.sql", "002_create_collections.sql"):
             raw = (migrations_dir / fname).read_text(encoding="utf-8")
             up_sql = raw.split("+goose Up")[1].split("+goose Down")[0]
-            for statement in _extract_sql_statements(up_sql):
+            for statement in extract_sql_statements(up_sql):
                 cleaned = statement.strip()
                 if not cleaned or cleaned.startswith("--"):
                     # Strip leading comment lines but keep the real statement.

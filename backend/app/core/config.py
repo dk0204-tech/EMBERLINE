@@ -28,7 +28,7 @@ class Settings(BaseSettings):
 
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
-    cloudflare_image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
 
     supabase_url: str = ""
     supabase_anon_key: str = ""

@@ -9,7 +9,7 @@ Emberline uses real hosted inference through three independent providers: xAI (G
 - Vision: send an image to a multimodal model through the backend
 - Documents: OCR, PDF text extraction, DOCX and TXT, page separation, chunked retrieval, page-cited answers
 - Storage: generated images in a private Supabase Storage bucket with signed URLs
-- Images: FLUX.1 schnell generation with an interactive DitherVeil preview and download
+- Images: FLUX.2 Klein 4B generation with an interactive DitherVeil preview and download
 - History: Supabase when signed in, local browser storage in guest mode
 - Settings: eight orb presets, quality, reduced motion, theme, account, provider status
 
@@ -202,7 +202,7 @@ Add the Supabase values to both `.env` files and run the migrations in order: `0
 | `GROQ_VISION_MODEL` | optional | Default `qwen/qwen3.8-27b` |
 | `CLOUDFLARE_ACCOUNT_ID` | for images | Workers AI account |
 | `CLOUDFLARE_API_TOKEN` | for images | Workers AI token |
-| `CLOUDFLARE_IMAGE_MODEL` | no | default `@cf/black-forest-labs/flux-1-schnell` |
+| `CLOUDFLARE_IMAGE_MODEL` | no | default `@cf/black-forest-labs/flux-2-klein-4b` |
 | `SUPABASE_URL` | for auth | Supabase project URL |
 | `SUPABASE_ANON_KEY` | for auth | Used to verify user tokens |
 | `SUPABASE_SERVICE_ROLE_KEY` | for storage | Backend only; uploads, deletion, account removal |

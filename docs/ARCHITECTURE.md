@@ -11,7 +11,7 @@ Browser (Next.js on Vercel)
 FastAPI on Render (Docker, Tesseract installed)
    │        │                 │                │
    │        │                 │                └── Supabase PostgreSQL (SQLAlchemy/asyncpg)
-   │        │                 └── Cloudflare Workers AI (FLUX.1 schnell)
+   │        │                 └── Cloudflare Workers AI (FLUX.2 Klein 4B)
    │        ├── xAI, Google Gemini and Groq (streaming inference, vision)
    │        └── Supabase Storage (private images)
    └── in-process OCR (Tesseract, PyMuPDF, Pillow, python-docx)
@@ -126,7 +126,7 @@ Files stay in memory for the request. Limits: `MAX_UPLOAD_MB`, `MAX_PDF_PAGES`, 
 
 ### Image generation
 
-`ImageProvider` posts to the Cloudflare Workers AI REST endpoint with the account ID and token. Aspect ratios map to fixed sizes. 429 becomes an accurate quota message. The base64 JPEG is returned to the browser; when an account and database are configured, metadata and the image are stored in `generated_images`.
+`ImageProvider` posts multipart form data (`prompt`, `width`, and `height`) to the configured Cloudflare Workers AI FLUX.2 Klein 4B REST endpoint with the account ID and token. Aspect ratios map to fixed sizes; the model's four inference steps are fixed. The base64 image response is validated before it is returned or stored. 429 becomes an accurate quota message. When an account and database are configured, metadata and the image are stored in `generated_images`.
 
 ### Authentication and ownership
 

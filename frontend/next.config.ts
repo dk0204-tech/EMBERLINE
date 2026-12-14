@@ -15,7 +15,24 @@ function originOf(value: string | undefined): string | null {
 const apiOrigin = originOf(process.env.NEXT_PUBLIC_API_BASE_URL) || 'http://localhost:8000';
 const supabaseOrigin = originOf(process.env.NEXT_PUBLIC_SUPABASE_URL);
 
-const connect = ["'self'", apiOrigin, supabaseOrigin, 'http://127.0.0.1:*', 'http://localhost:*']
+// The optional browser-local model downloads from the Hugging Face hub and
+// loads ONNX Runtime Web from the jsDelivr CDN. Cloud requests are unchanged.
+const localModelHosts = [
+  'https://huggingface.co',
+  'https://cdn-lfs.huggingface.co',
+  'https://cdn-lfs-us-1.hf.co',
+  'https://*.hf.co',
+  'https://cdn.jsdelivr.net',
+];
+
+const connect = [
+  "'self'",
+  apiOrigin,
+  supabaseOrigin,
+  'http://127.0.0.1:*',
+  'http://localhost:*',
+  ...localModelHosts,
+]
   .filter(Boolean)
   .join(' ');
 const images = ["'self'", 'data:', 'blob:', supabaseOrigin, 'http://127.0.0.1:*', 'http://localhost:*']
@@ -25,7 +42,9 @@ const images = ["'self'", 'data:', 'blob:', supabaseOrigin, 'http://127.0.0.1:*'
 const csp = [
   "default-src 'self'",
   // Next.js injects inline bootstrap scripts and styles. No third-party scripts.
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''}`,
+  // 'wasm-unsafe-eval' lets ONNX Runtime Web compile its WASM kernels, and
+  // blob: lets it import its runtime bundle from a blob URL.
+  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:${isDev ? " 'unsafe-eval'" : ''}`,
   "style-src 'self' 'unsafe-inline'",
   `img-src ${images}`,
   "font-src 'self' data:",

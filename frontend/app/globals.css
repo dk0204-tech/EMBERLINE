@@ -1756,3 +1756,39 @@ select {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* ---------- Optional browser-local model ---------- */
+
+.local-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-soft);
+  font-size: 0.55rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.local-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.local-hint .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f2a05c;
+  animation: local-pulse 1.6s ease-in-out infinite;
+}
+@keyframes local-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}

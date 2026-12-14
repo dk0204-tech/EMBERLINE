@@ -173,7 +173,7 @@ export function ImageStudio() {
         <aside className="studio-panel">
           <h2>Compose</h2>
           <p className="mt-1 text-[0.7rem] leading-relaxed text-[var(--faint)]">
-            FLUX.1 schnell on Cloudflare Workers AI. Each generation uses the free daily allocation.
+            FLUX.2 Klein 4B on Cloudflare Workers AI. Each generation uses the free daily allocation.
           </p>
           {!imageEnabled ? (
             <p className="notice mt-3">

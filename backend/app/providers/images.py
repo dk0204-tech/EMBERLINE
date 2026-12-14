@@ -71,11 +71,10 @@ class ImageProvider:
             response = await client.post(
                 url,
                 headers={"Authorization": f"Bearer {self.settings.cloudflare_api_token}"},
-                json={
-                    "prompt": prompt,
-                    "width": width,
-                    "height": height,
-                    "num_steps": 4,
+                files={
+                    "prompt": (None, prompt),
+                    "width": (None, str(width)),
+                    "height": (None, str(height)),
                 },
             )
         except httpx.TimeoutException as exc:
@@ -103,7 +102,9 @@ class ImageProvider:
             )
         try:
             payload = response.json()
-            image_b64 = str(payload["result"]["image"])
+            image_b64 = payload["result"]["image"]
+            if not isinstance(image_b64, str):
+                raise TypeError("Image response must be base64 text.")
             data = base64.b64decode(image_b64, validate=True)
         except (ValueError, KeyError, TypeError, binascii.Error) as exc:
             raise ProviderError(

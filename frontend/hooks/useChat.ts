@@ -3,6 +3,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, streamChat } from '@/lib/api';
 import { newId } from '@/lib/guest-store';
+import {
+  LOCAL_MODEL_DISPLAY_NAME,
+  LOCAL_MODEL_PROVIDER,
+  buildLocalMessages,
+  deviceLabel,
+  isLocalModelId,
+} from '@/lib/local-inference/model-config';
+import { streamLocalChat } from '@/lib/local-inference/local-model-client';
+import { LOCAL_IDLE_STATE, type LocalState } from '@/lib/local-inference/types';
 import type { ChatMessage, ImageAttachment, SourceRef } from '@/lib/types';
 
 interface UseChatOptions {
@@ -10,7 +19,11 @@ interface UseChatOptions {
   conversationId: string | null;
   token: string | null;
   allowFallback?: boolean;
-  onExchange?: (messages: ChatMessage[], conversationId: string | null) => void;
+  onExchange?: (
+    messages: ChatMessage[],
+    conversationId: string | null,
+    meta?: { local?: boolean },
+  ) => void;
 }
 
 export function useChat({ model, conversationId, token, allowFallback, onExchange }: UseChatOptions) {
@@ -18,12 +31,14 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
+  const [localState, setLocalState] = useState<LocalState>(LOCAL_IDLE_STATE);
   const abortRef = useRef<AbortController | null>(null);
   const requestRef = useRef<string | null>(null);
   const runRef = useRef(0);
   const messagesRef = useRef<ChatMessage[]>([]);
   const onExchangeRef = useRef(onExchange);
   const documentIdsRef = useRef<string[]>([]);
+  const localRunRef = useRef(false);
   // eslint-disable-next-line react-hooks/refs -- latest-ref pattern: streaming effects read the most recent callback without re-subscribing
   onExchangeRef.current = onExchange;
 
@@ -59,6 +74,8 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
       const controller = new AbortController();
       abortRef.current = controller;
       documentIdsRef.current = documentIds;
+      const isLocalRequest = isLocalModelId(model);
+      localRunRef.current = isLocalRequest;
       setStreaming(true);
       setError(null);
       setWarning(null);
@@ -70,37 +87,18 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
       let newConversationId: string | null = null;
 
       const requestId = newId();
-      requestRef.current = requestId;
+      if (!isLocalRequest) requestRef.current = requestId;
 
-      await streamChat(
-        {
-          messages: history.map(({ role, content, images }) => ({ role, content, images })),
-          model,
-          conversationId,
-          requestId,
-          token,
-          documentIds,
-          allowFallback,
+      if (isLocalRequest) {
+        // Local mode never calls the Render chat endpoint.
+        if (documentIds.length > 0) {
+          setWarning('The local model is text-only. Document text was not sent to it.');
+        }
+        const result = await streamLocalChat({
+          messages: buildLocalMessages(history),
           signal: controller.signal,
-        },
-        {
-          onMeta: (meta) => {
-            finalModel = meta.model;
-            finalProvider = meta.provider;
-            if (meta.context?.truncated && runRef.current === runId) {
-              setWarning(
-                `Earlier messages were omitted to fit the model context (${meta.context.dropped} turns).`,
-              );
-            }
-            if (meta.provider && runRef.current === runId) {
-              setMessages((current) =>
-                current.map((message) =>
-                  message.id === assistantId
-                    ? { ...message, model: meta.model, provider: meta.provider }
-                    : message,
-                ),
-              );
-            }
+          onState: (state) => {
+            if (runRef.current === runId) setLocalState(state);
           },
           onDelta: (text) => {
             finalText += text;
@@ -111,72 +109,151 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
                   ? {
                       ...message,
                       content: message.content + text,
-                      model: finalModel,
-                      provider: finalProvider,
+                      model: LOCAL_MODEL_DISPLAY_NAME,
+                      provider: LOCAL_MODEL_PROVIDER,
                     }
                   : message,
               ),
             );
           },
-          onProvider: (provider) => {
-            finalProvider = provider.provider;
-            finalModel = provider.model;
-            if (runRef.current === runId) {
+        });
+
+        if (runRef.current !== runId) return;
+        finalModel = LOCAL_MODEL_DISPLAY_NAME;
+        finalProvider = LOCAL_MODEL_PROVIDER;
+        if (result.error) {
+          setError(result.error);
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === assistantId
+                ? { ...message, error: result.error ?? undefined, content: message.content || '' }
+                : message,
+            ),
+          );
+        } else {
+          finalText = result.text || finalText;
+          done = true;
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === assistantId
+                ? {
+                    ...message,
+                    content: finalText,
+                    model: finalModel,
+                    provider: finalProvider,
+                    createdAt: Date.now(),
+                  }
+                : message,
+            ),
+          );
+        }
+      } else {
+        await streamChat(
+          {
+            messages: history.map(({ role, content, images }) => ({ role, content, images })),
+            model,
+            conversationId,
+            requestId,
+            token,
+            documentIds,
+            allowFallback,
+            signal: controller.signal,
+          },
+          {
+            onMeta: (meta) => {
+              finalModel = meta.model;
+              finalProvider = meta.provider;
+              if (meta.context?.truncated && runRef.current === runId) {
+                setWarning(
+                  `Earlier messages were omitted to fit the model context (${meta.context.dropped} turns).`,
+                );
+              }
+              if (meta.provider && runRef.current === runId) {
+                setMessages((current) =>
+                  current.map((message) =>
+                    message.id === assistantId
+                      ? { ...message, model: meta.model, provider: meta.provider }
+                      : message,
+                  ),
+                );
+              }
+            },
+            onDelta: (text) => {
+              finalText += text;
+              if (runRef.current !== runId) return;
               setMessages((current) =>
                 current.map((message) =>
                   message.id === assistantId
-                    ? { ...message, provider: provider.provider, model: provider.model }
+                    ? {
+                        ...message,
+                        content: message.content + text,
+                        model: finalModel,
+                        provider: finalProvider,
+                      }
                     : message,
                 ),
               );
-            }
-          },
-          onSources: (sources) => {
-            finalSources = sources.length ? sources : undefined;
-            if (runRef.current === runId) {
+            },
+            onProvider: (provider) => {
+              finalProvider = provider.provider;
+              finalModel = provider.model;
+              if (runRef.current === runId) {
+                setMessages((current) =>
+                  current.map((message) =>
+                    message.id === assistantId
+                      ? { ...message, provider: provider.provider, model: provider.model }
+                      : message,
+                  ),
+                );
+              }
+            },
+            onSources: (sources) => {
+              finalSources = sources.length ? sources : undefined;
+              if (runRef.current === runId) {
+                setMessages((current) =>
+                  current.map((message) =>
+                    message.id === assistantId ? { ...message, sources: finalSources } : message,
+                  ),
+                );
+              }
+            },
+            onWarning: (message) => {
+              if (runRef.current === runId) setWarning(message);
+            },
+            onDone: (data) => {
+              done = true;
+              finalText = data.text || finalText;
+              newConversationId = data.conversation_id ?? null;
+              if (runRef.current !== runId) return;
               setMessages((current) =>
                 current.map((message) =>
-                  message.id === assistantId ? { ...message, sources: finalSources } : message,
+                  message.id === assistantId
+                    ? {
+                        ...message,
+                        content: finalText,
+                        model: data.model || finalModel,
+                        provider: finalProvider,
+                        sources: finalSources,
+                        createdAt: Date.now(),
+                      }
+                    : message,
                 ),
               );
-            }
+            },
+            onError: (streamError: ApiError) => {
+              if (runRef.current !== runId) return;
+              setError(streamError.message);
+              setMessages((current) =>
+                current.map((message) =>
+                  message.id === assistantId
+                    ? { ...message, error: streamError.message, content: message.content || '' }
+                    : message,
+                ),
+              );
+            },
           },
-          onWarning: (message) => {
-            if (runRef.current === runId) setWarning(message);
-          },
-          onDone: (data) => {
-            done = true;
-            finalText = data.text || finalText;
-            newConversationId = data.conversation_id ?? null;
-            if (runRef.current !== runId) return;
-            setMessages((current) =>
-              current.map((message) =>
-                message.id === assistantId
-                  ? {
-                      ...message,
-                      content: finalText,
-                      model: data.model || finalModel,
-                      provider: finalProvider,
-                      sources: finalSources,
-                      createdAt: Date.now(),
-                    }
-                  : message,
-              ),
-            );
-          },
-          onError: (streamError: ApiError) => {
-            if (runRef.current !== runId) return;
-            setError(streamError.message);
-            setMessages((current) =>
-              current.map((message) =>
-                message.id === assistantId
-                  ? { ...message, error: streamError.message, content: message.content || '' }
-                  : message,
-              ),
-            );
-          },
-        },
-      );
+        );
+      }
 
       if (runRef.current !== runId) return;
       setStreaming(false);
@@ -195,7 +272,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
             createdAt: Date.now(),
           },
         ];
-        onExchangeRef.current?.(finalMessages, newConversationId);
+        onExchangeRef.current?.(finalMessages, newConversationId, { local: isLocalRequest });
       }
     },
     [allowFallback, conversationId, model, token],
@@ -251,7 +328,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
 
   const stop = useCallback(async () => {
     const requestId = requestRef.current;
-    if (requestId) {
+    if (requestId && !localRunRef.current) {
       // Ask the backend to cancel the upstream request, then close the stream.
       await Promise.race([
         api.stop(requestId, token).catch(() => undefined),
@@ -263,6 +340,11 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
     requestRef.current = null;
     runRef.current += 1;
     setStreaming(false);
+    if (localRunRef.current) {
+      setLocalState((current) =>
+        current.status === 'generating' ? { ...current, status: 'ready', progress: 1 } : current,
+      );
+    }
   }, [token]);
 
   return {
@@ -270,6 +352,8 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
     streaming,
     error,
     warning,
+    local: localState,
+    localDeviceLabel: deviceLabel(localState.device),
     send,
     stop: () => void stop(),
     regenerate,

@@ -378,7 +378,7 @@ export function SettingsPanel() {
           <div className="settings-row">
             <div>
               <p className="label m-0">Image generation</p>
-              <p>Cloudflare Workers AI · FLUX.1 schnell</p>
+              <p>Cloudflare Workers AI · FLUX.2 Klein 4B</p>
             </div>
             <span className="text-xs text-[var(--muted)]">
               {config ? (config.image_generation_enabled ? 'Configured' : 'Not configured') : 'Checking…'}

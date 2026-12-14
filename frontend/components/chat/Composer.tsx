@@ -4,6 +4,12 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, FileText, ImagePlus, Paperclip, Square, X } from 'lucide-react';
 import GlassSurface from '@/components/ai/GlassSurface';
 import { prepareImage } from '@/lib/image';
+import {
+  LOCAL_MODEL_ATTACHMENT_NOTICE,
+  describeLocalState,
+  isLocalModelId,
+} from '@/lib/local-inference/model-config';
+import type { LocalState } from '@/lib/local-inference/types';
 import type { DocumentSummary, ImageAttachment, ModelInfo } from '@/lib/types';
 
 const MAX_CHARS = 8000;
@@ -21,6 +27,8 @@ export function Composer({
   onDraftUsed,
   documents,
   onRemoveDocument,
+  localMode,
+  localState,
 }: {
   onSend: (text: string, images?: ImageAttachment[]) => void;
   onStop: () => void;
@@ -34,6 +42,8 @@ export function Composer({
   onDraftUsed?: () => void;
   documents: DocumentSummary[];
   onRemoveDocument: (id: string) => void;
+  localMode?: boolean;
+  localState?: LocalState | null;
 }) {
   const [value, setValue] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
@@ -54,6 +64,10 @@ export function Composer({
   const submit = () => {
     if (streaming || disabled) return;
     if (!value.trim() && images.length === 0) return;
+    if (localMode && images.length > 0) {
+      setImageError(LOCAL_MODEL_ATTACHMENT_NOTICE);
+      return;
+    }
     onSend(value.trim(), images.length ? images : undefined);
     setValue('');
     setImages([]);
@@ -63,6 +77,11 @@ export function Composer({
 
   const attach = async (file: File | undefined) => {
     if (!file) return;
+    if (localMode) {
+      setImageError(LOCAL_MODEL_ATTACHMENT_NOTICE);
+      if (fileRef.current) fileRef.current.value = '';
+      return;
+    }
     setBusyAttachment(true);
     setImageError(null);
     try {
@@ -190,7 +209,8 @@ export function Composer({
                 className="icon-btn"
                 onClick={onOpenDocuments}
                 aria-label="Read a document"
-                title="Read a document with OCR"
+                title={localMode ? 'The local model is text-only' : 'Read a document with OCR'}
+                disabled={localMode}
               >
                 <FileText size={15} />
               </button>
@@ -220,12 +240,16 @@ export function Composer({
                   onChange={(event) => onModelChange(event.target.value)}
                   disabled={models.length === 0}
                 >
-                  {models.length === 0 ? <option value="">No model configured</option> : null}
+                  {!model ? (
+                    <option value="" disabled>
+                      Choose a model
+                    </option>
+                  ) : null}
                   {models.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.label}
                       {item.vision ? ' · vision' : ''}
-                      {item.provider ? ` · ${item.provider}` : ''}
+                      {item.provider && !isLocalModelId(item.id) ? ` · ${item.provider}` : ''}
                     </option>
                   ))}
                 </select>
@@ -256,6 +280,12 @@ export function Composer({
         <p className="composer-hint">
           Enter to send · Shift + Enter for a new line · {value.length}/{MAX_CHARS}
         </p>
+        {localMode && localState ? (
+          <p className="composer-hint local-hint" aria-live="polite">
+            <span className="dot" aria-hidden="true" />
+            {describeLocalState(localState)}
+          </p>
+        ) : null}
         {imageError ? <p className="composer-hint !text-[#f0b4a6]">{imageError}</p> : null}
       </div>
     </div>

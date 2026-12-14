@@ -58,9 +58,9 @@ If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `s
 
 1. Open https://dash.cloudflare.com → **Workers & Pages → Workers AI**.
 2. Copy the **Account ID** from the dashboard overview.
-3. Create an API token with the **Workers AI: Read** permission (My Profile → API Tokens).
-4. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and keep `CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-1-schnell`.
-5. Free allocation: 10,000 Neurons per day. FLUX.1 schnell costs about 4.8 Neurons per 512×512 tile plus 9.6 per step, so the daily allowance is limited. The UI shows the provider's quota message when exhausted.
+3. Create an API token with the **Workers AI: Read** and **Workers AI: Edit** permissions (My Profile → API Tokens).
+4. Set `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-2-klein-4b` (the model setting is configurable).
+5. FLUX.2 Klein 4B accepts multipart form data with `prompt`, `width`, and `height`; its four inference steps are fixed. The UI shows the provider's quota message when the allocation is exhausted.
 
 ## 4. Deploy the backend to Render
 

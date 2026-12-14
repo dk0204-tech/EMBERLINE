@@ -14,6 +14,13 @@ import { useChat } from '@/hooks/useChat';
 import { useSettings } from '@/hooks/useSettings';
 import { api } from '@/lib/api';
 import {
+  LOCAL_MODEL_ID,
+  LOCAL_MODEL_INFO,
+  deviceLabel,
+  isLocalModelId,
+} from '@/lib/local-inference/model-config';
+import { disposeLocalModelClient } from '@/lib/local-inference/local-model-client';
+import {
   deriveTitle,
   loadConversations,
   newId,
@@ -89,10 +96,24 @@ export function ChatWorkspace() {
   const [promptSeed, setPromptSeed] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const guestRef = useRef<GuestConversation[]>([]);
 
   const remoteHistory = Boolean(token && config?.persistence_enabled);
+  const localMode = isLocalModelId(model);
+
+  // The local model is appended to the backend model registry, never replaces it.
+  const modelOptions = useMemo(
+    () => (models.some((item) => item.id === LOCAL_MODEL_ID) ? models : [...models, LOCAL_MODEL_INFO]),
+    [models],
+  );
+
+  // Leaving local mode frees the worker and any GPU memory. The downloaded
+  // weights stay in the browser cache for the next visit.
+  useEffect(() => {
+    if (!isLocalModelId(model)) disposeLocalModelClient();
+  }, [model]);
 
   const refreshGuest = useCallback((next: GuestConversation[]) => {
     guestRef.current = next;
@@ -165,10 +186,19 @@ export function ChatWorkspace() {
   }, [remoteHistory, loadRemoteList]);
 
   const handleExchange = useCallback(
-    (messages: ChatMessageType[], conversationId: string | null) => {
+    (
+      messages: ChatMessageType[],
+      conversationId: string | null,
+      meta?: { local?: boolean },
+    ) => {
       const lastUser = [...messages].reverse().find((message) => message.role === 'user');
       const title = deriveTitle(lastUser?.content || 'Image conversation');
       if (remoteHistory) {
+        if (meta?.local) {
+          // Local answers never reach the backend, so they cannot be synced.
+          setLocalNotice('This answer ran in your browser and was not saved to your account.');
+          return;
+        }
         if (conversationId) setActiveId(conversationId);
         void loadRemoteList();
         return;
@@ -345,7 +375,7 @@ export function ChatWorkspace() {
       ? 'No model is available. Configure a provider on the backend.'
       : null;
 
-  const activeModel = models.find((item) => item.id === model);
+  const activeModel = modelOptions.find((item) => item.id === model);
   const lastAssistantId = [...chat.messages].reverse().find((message) => message.role === 'assistant')?.id;
 
   return (
@@ -386,6 +416,11 @@ export function ChatWorkspace() {
             {!remoteHistory ? (
               <span className="hidden rounded-full border border-[var(--hairline-soft)] px-2 py-0.5 text-[0.58rem] uppercase tracking-[0.12em] text-[var(--faint)] sm:inline">
                 Guest · local
+              </span>
+            ) : null}
+            {localMode ? (
+              <span className="hidden rounded-full border border-[var(--hairline-soft)] px-2 py-0.5 text-[0.58rem] uppercase tracking-[0.12em] text-[var(--faint)] sm:inline">
+                Local · {deviceLabel(chat.local.device)}
               </span>
             ) : null}
           </div>
@@ -439,6 +474,14 @@ export function ChatWorkspace() {
             {chat.warning}
           </div>
         ) : null}
+        {localNotice ? (
+          <div
+            className="border-b border-[var(--hairline-soft)] px-4 py-2 text-center text-[0.7rem] text-[var(--muted)]"
+            role="status"
+          >
+            {localNotice}
+          </div>
+        ) : null}
 
         <div className="chat-scroll" ref={scrollRef}>
           <div className="chat-body">
@@ -456,7 +499,7 @@ export function ChatWorkspace() {
                     key={message.id}
                     message={message}
                     isStreaming={chat.streaming && message.id === lastAssistantId}
-                    canRegenerate={message.id === lastAssistantId && !!activeModel}
+                    canRegenerate={message.id === lastAssistantId && !!model}
                     onEdit={chat.editAndResend}
                     onRegenerate={chat.regenerate}
                   />
@@ -492,11 +535,17 @@ export function ChatWorkspace() {
               setDocuments((current) => current.filter((item) => item.id !== id))
             }
             streaming={chat.streaming}
-            models={models}
+            models={modelOptions}
             model={model}
-            onModelChange={setModel}
+            onModelChange={(id) => {
+              setModel(id);
+              setLocalNotice(null);
+              if (isLocalModelId(id)) setDocuments([]);
+            }}
             onOpenDocuments={() => setDocumentOpen(true)}
-            disabled={models.length === 0}
+            disabled={!model}
+            localMode={localMode}
+            localState={chat.local}
             draft={promptSeed}
             onDraftUsed={() => setPromptSeed(null)}
           />

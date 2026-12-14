@@ -43,6 +43,11 @@ export function ChatMessage({
       <div className="min-w-0">
         <div className="msg-head">
           <span>{isUser ? 'You' : 'Emberline'}</span>
+          {message.provider === 'browser-local' ? (
+            <span className="local-chip" title="This answer was generated in your browser">
+              Local
+            </span>
+          ) : null}
           {message.model ? (
             <span className="opacity-60">
               · {message.provider ? `${message.provider} · ` : ''}

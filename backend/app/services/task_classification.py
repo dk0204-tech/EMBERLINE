@@ -1,0 +1,228 @@
+"""Task classification and taxonomy for the Emberline orchestration engine.
+
+Provides a well-defined task taxonomy and classification logic based on
+the prompt content. Uses lightweight, transparent heuristics only — no
+claims of accurate semantic classification.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any
+
+
+class TaskCategory(Enum):
+    """Broad categories of tasks the orchestration engine supports."""
+    GENERAL = "general"
+    TECHNICAL = "technical"
+    REASONING = "reasoning"
+    KNOWLEDGE = "knowledge"
+    MODAL = "modal"
+
+
+class TaskType(Enum):
+    """Specific task types within categories."""
+    # General
+    GENERAL_CONVERSATION = "general-conversation"
+    QUESTION_ANSWERING = "question-answering"
+    CREATIVE_WRITING = "creative-writing"
+    EXPLANATION = "explanation"
+
+    # Technical
+    CODE_GENERATION = "code-generation"
+    CODE_DEBUGGING = "code-debugging"
+    CODE_EXPLANATION = "code-explanation"
+    SOFTWARE_ARCHITECTURE = "software-architecture"
+    TECHNICAL_DOCUMENTATION = "technical-documentation"
+
+    # Reasoning
+    MATHEMATICS = "mathematics"
+    LOGICAL_REASONING = "logical-reasoning"
+    ANALYTICAL_PROBLEM_SOLVING = "analytical-problem-solving"
+    MULTI_STEP_REASONING = "multi-step-reasoning"
+
+    # Knowledge
+    SUMMARISATION = "summarisation"
+    LONG_DOCUMENT_ANALYSIS = "long-document-analysis"
+    INFORMATION_EXTRACTION = "information-extraction"
+    RESEARCH_ASSISTANCE = "research-assistance"
+
+    # Modal
+    IMAGE_UNDERSTANDING = "image-understanding"
+    IMAGE_GENERATION = "image-generation"
+
+
+@dataclass
+class TaskProfile:
+    """Profile of a classified task with its category and types."""
+    category: TaskCategory
+    types: tuple[TaskType, ...] = field(default_factory=tuple)
+    description: str = ""
+
+    def includes(self, task_type: TaskType) -> bool:
+        return task_type in self.types
+
+    def any_of(self, other: "TaskProfile") -> bool:
+        return any(t in self.types for t in other.types)
+
+
+# Lightweight keyword-based classification.
+# These mappings are explicit and transparent — no semantic inference.
+_GENERAL_KEYWORDS = {
+    TaskType.GENERAL_CONVERSATION: {"hello", "hi", "hey", "how are you", "thanks"},
+    TaskType.QUESTION_ANSWERING: {"what is", "who is", "explain", "define", "how does"},
+    TaskType.CREATIVE_WRITING: {"story", "poem", "write", "creative", "imagine"},
+    TaskType.EXPLANATION: {"why", "how does", "describe", "compare"},
+}
+
+_TECHNICAL_KEYWORDS = {
+    TaskType.CODE_GENERATION: {"code", "function", "class", "def ", "print(", "implement"},
+    TaskType.CODE_DEBUGGING: {"debug", "error", "fix", "bug", "traceback", "exception"},
+    TaskType.CODE_EXPLANATION: {"explain this code", "how does this work", "readability"},
+    TaskType.SOFTWARE_ARCHITECTURE: {"architecture", "design", "pattern", "system design"},
+    TaskType.TECHNICAL_DOCUMENTATION: {"documentation"},
+}
+
+_REASONING_KEYWORDS = {
+    TaskType.MATHEMATICS: {"+", "-", "*", "/", "=", "solve", "calculate", "math"},
+    TaskType.LOGICAL_REASONING: {"because", "therefore", "implies", "if then", "iff"},
+    TaskType.ANALYTICAL_PROBLEM_SOLVING: {"analyze", "evaluate", "critique", "assess"},
+    TaskType.MULTI_STEP_REASONING: {"first", "then", "step", "process", "workflow"},
+}
+
+_KNOWLEDGE_KEYWORDS = {
+    TaskType.SUMMARISATION: {"summarize", "summary", "tl;dr", "condense"},
+    TaskType.LONG_DOCUMENT_ANALYSIS: {"analyze this document", "long text", "full article"},
+    TaskType.INFORMATION_EXTRACTION: {"extract", "find", "pull out", "key points"},
+    TaskType.RESEARCH_ASSISTANCE: {"research", "references", "citations", "sources"},
+}
+
+_MODAL_KEYWORDS = {
+    TaskType.IMAGE_UNDERSTANDING: {"image", "picture", "photo", "visual", "see this"},
+    TaskType.IMAGE_GENERATION: {"draw", "create an image", "generate", "make an image"},
+}
+
+
+def classify_task(prompt: str) -> TaskProfile:
+    """Classify a prompt into a TaskProfile using explicit keyword matching.
+
+    This is a best-effort, transparent heuristic — it does not perform
+    semantic inference and does not claim accurate classification.
+    Unknown or unmatched prompts return a general profile.
+    """
+    if not prompt:
+        return TaskProfile(category=TaskCategory.GENERAL)
+
+    lowered = prompt.lower().strip()
+
+    # Score each category by keyword matches
+    scores: dict[TaskCategory, int] = {c: 0 for c in TaskCategory}
+
+    # General keywords
+    for task_type, keywords in _GENERAL_KEYWORDS.items():
+        for kw in keywords:
+            if kw in lowered:
+                scores[TaskCategory.GENERAL] += 1
+
+    # Technical keywords
+    for task_type, keywords in _TECHNICAL_KEYWORDS.items():
+        for kw in keywords:
+            if kw in lowered:
+                scores[TaskCategory.TECHNICAL] += 1
+
+    # Reasoning keywords
+    for task_type, keywords in _REASONING_KEYWORDS.items():
+        for kw in keywords:
+            if kw in lowered:
+                scores[TaskCategory.REASONING] += 1
+
+    # Knowledge keywords
+    for task_type, keywords in _KNOWLEDGE_KEYWORDS.items():
+        for kw in keywords:
+            if kw in lowered:
+                scores[TaskCategory.KNOWLEDGE] += 1
+
+    # Modal keywords (only if image-related terms present)
+    has_image = any(word in lowered for word in {"image", "picture", "photo", "see", "visual"})
+    if has_image:
+        for task_type, keywords in _MODAL_KEYWORDS.items():
+            for kw in keywords:
+                if kw in lowered:
+                    scores[TaskCategory.MODAL] += 1
+
+    # Select the highest-scoring category; tie-break to GENERAL
+    best = max(scores, key=lambda c: scores[c])
+    if scores[best] == 0:
+        # No keywords matched — return general
+        return TaskProfile(category=TaskCategory.GENERAL)
+
+    # Build the type list from matched keywords
+    types: list[TaskType] = []
+
+    if scores[TaskCategory.GENERAL] > 0:
+        types.append(TaskType.GENERAL_CONVERSATION)
+    if scores[TaskCategory.TECHNICAL] > 0:
+        types.append(TaskType.CODE_GENERATION)
+    if scores[TaskCategory.REASONING] > 0:
+        types.append(TaskType.MATHEMATICS)
+    if scores[TaskCategory.KNOWLEDGE] > 0:
+        types.append(TaskType.SUMMARISATION)
+    if scores[TaskCategory.MODAL] > 0 and has_image:
+        types.append(TaskType.IMAGE_UNDERSTANDING)
+
+    description = (
+        f"Classified as {best.value} ({scores[best]} keyword match{'es' if scores[best] != 1 else ''})"
+        if scores[best] > 0
+        else ""
+    )
+
+    return TaskProfile(
+        category=best,
+        types=tuple(types) if types else (TaskType.GENERAL_CONVERSATION,),
+        description=description,
+    )
+
+
+def task_description(task_type: TaskType) -> str:
+    """Return a short human-readable description for a task type."""
+    descriptions: dict[TaskType, str] = {
+        TaskType.GENERAL_CONVERSATION: "General conversation and chat",
+        TaskType.QUESTION_ANSWERING: "Answer questions about facts or concepts",
+        TaskType.CREATIVE_WRITING: "Stories, poems, and creative content",
+        TaskType.EXPLANATION: "Explain concepts, ideas, or how things work",
+
+        TaskType.CODE_GENERATION: "Write or complete code",
+        TaskType.CODE_DEBUGGING: "Find and fix bugs in code",
+        TaskType.CODE_EXPLANATION: "Explain what code does",
+        TaskType.SOFTWARE_ARCHITECTURE: "Design system architecture",
+        TaskType.TECHNICAL_DOCUMENTATION: "Write technical documentation",
+
+        TaskType.MATHEMATICS: "Solve mathematical problems",
+        TaskType.LOGICAL_REASONING: "Logical deduction and reasoning",
+        TaskType.ANALYTICAL_PROBLEM_SOLVING: "Analytical problem-solving",
+        TaskType.MULTI_STEP_REASONING: "Multi-step reasoning tasks",
+
+        TaskType.SUMMARISATION: "Summarize long text or documents",
+        TaskType.LONG_DOCUMENT_ANALYSIS: "Analyze long documents",
+        TaskType.INFORMATION_EXTRACTION: "Extract key information from text",
+        TaskType.RESEARCH_ASSISTANCE: "Assist with research and sources",
+
+        TaskType.IMAGE_UNDERSTANDING: "Describe or analyze images",
+        TaskType.IMAGE_GENERATION: "Generate or create images",
+    }
+    return descriptions.get(task_type, "Task")
+
+
+# Explicit task selection — users can override the suggestion.
+# This is not a replacement for sending the prompt to another model;
+# it simply records the user's intent.
+class ExplicitTaskSelection:
+    """Wrapper to represent an explicitly selected task, overriding classification."""
+
+    def __init__(self, task_profile: TaskProfile, source: str = "user"):
+        self.task_profile = task_profile
+        self.source = source  # "user" or "system"
+
+    def profile(self) -> TaskProfile:
+        return self.task_profile

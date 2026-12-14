@@ -123,16 +123,26 @@ def valid_revision(value: str | None) -> bool:
 
 
 def _licence(payload: dict[str, Any]) -> str | None:
+    """Return a licence id only when it is a concrete value.
+
+    Missing, empty or placeholder values such as ``unknown``, ``other``,
+    ``unspecified`` or ``none`` are treated as missing so the UI never
+    presents an unclear licence as a verified permissive one. Licence
+    information is never invented.
+    """
+    UNCLEAR = {"unknown", "other", "unspecified", "none", "null", "n/a", "na"}
     card = payload.get("cardData")
     if isinstance(card, dict):
         value = _text(card.get("license"), 64)
-        if value:
+        if value and value.lower() not in UNCLEAR:
             return value
     tags = payload.get("tags")
     if isinstance(tags, list):
         for tag in tags:
             if isinstance(tag, str) and tag.lower().startswith("license:"):
-                return tag.split(":", 1)[1].strip()[:64] or None
+                candidate = tag.split(":", 1)[1].strip()[:64]
+                if candidate and candidate.lower() not in UNCLEAR:
+                    return candidate or None
     return None
 
 

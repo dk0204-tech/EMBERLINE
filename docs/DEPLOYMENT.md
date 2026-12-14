@@ -70,6 +70,8 @@ If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `s
 4. After deploy, open `/models` and confirm that cards show real counts and labels, filters narrow the list, and Next pages advance. Discovery is read-only; it never downloads weights and never starts billed inference.
 5. `GET /api/v1/models` must still return only executable models. `HOSTED READY` models stay non-executable until they are added to `HF_HOSTED_ALLOWED_MODELS`.
 6. If a Hugging Face outage occurs, the Hub page shows an error and retry control; chat must keep working. Rate limiting identifies guests by hashed IP, so a proxy must not collapse many users into one address if you raise limits.
+7. To verify one hosted model after checking provider pricing, set `HF_INFERENCE_VERIFICATION_FILE` to a persistent writable path and run `python scripts/verify_hosted_model.py --model org/model --confirm-paid-request` from `backend/`. This is the only step that makes a paid inference request. It never retries and stores no prompt or response text. The Hub detail view then shows the inference timestamp and `INFERENCE_VERIFIED`.
+8. A configuration change needs a catalogue reload. Use `GET /api/v1/models?refresh=true` or the detail view's **Reload server status** button. This is rate limited and metadata-only.
 
 ### Cloudflare Workers AI (image generation)
 
@@ -102,6 +104,7 @@ If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `s
    | `HF_HOSTED_ALLOWED_MODELS` | comma-separated `org/model` entries |
    | `HF_HOSTED_DEFAULT_MODEL` | optional preferred hosted model |
    | `HF_HOSTED_REQUEST_TIMEOUT` | `60` |
+   | `HF_INFERENCE_VERIFICATION_FILE` | optional writable record path |
    | `HUB_CACHE_TTL_SECONDS` | `300` (optional) |
    | `HUB_REQUEST_TIMEOUT_SECONDS` | `8` (optional) |
    | `HUB_RATE_LIMIT_PER_MINUTE` | `30` (optional) |

@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     hf_hosted_top_p: float = 0.95
     hf_router_base_url: str = "https://router.huggingface.co/v1"
     hf_hub_base_url: str = "https://huggingface.co"
+    # Optional operator-owned JSON record of explicit hosted inference checks.
+    # Empty by default, so inference is never marked verified automatically.
+    hf_inference_verification_file: str = ""
 
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""

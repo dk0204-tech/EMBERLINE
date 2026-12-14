@@ -95,6 +95,40 @@ The router list is authoritative for hosted availability; the detail path also m
 
 Activation still follows the Phase 3 rule: the model must pass `HostedModelCatalog` validation and be listed in `HF_HOSTED_ALLOWED_MODELS`, with `HF_HOSTED_ENABLED=true` and `HF_TOKEN` present. The detail endpoint explains the exact state (`hosted`, `allowlist_required`, `local_candidate`, `gated`, `unsupported`) and never enables anything. A frontend user cannot change backend configuration.
 
+### Unified model lifecycle (Phase 5)
+
+`app/services/model_status.py` maps discovery and execution metadata to one lifecycle state:
+
+| State | Meaning |
+| --- | --- |
+| `DISCOVERED` | Found on the Hub, with no stronger execution state |
+| `HOSTED_READY` | Metadata qualifies for hosted inference, but hosted inference is off on this server |
+| `LOCAL_CANDIDATE` | May fit the browser runtime; not installed or tested |
+| `CONFIGURATION_REQUIRED` | Hosted inference is enabled, but this model is not allowlisted |
+| `CONFIGURED_UNVERIFIED` | Present in the executable catalogue without complete metadata verification |
+| `MODEL_VERIFIED` | Provider metadata confirms the configured model id |
+| `INFERENCE_VERIFIED` | An explicit operator check succeeded for the current provider mapping |
+| `UNAVAILABLE` | Confirmed missing, unsupported, gated or behind an unavailable provider |
+
+Each Hub detail response carries `status.readiness`: Hub discovery, provider mapping, provider connectivity, model id, hosted configuration and actual inference. Each value is confirmed, not confirmed or not checked. Metadata checks never set the inference level.
+
+`/api/v1/models` now adds `status`, `status_label`, `inference_verified`, `inference_verified_at`, `last_inference_attempt`, `verification_checked_at`, `provider_last_checked` and `hosted_provider` to the existing verification fields. These additions do not change routing or the allowlist.
+
+### Inference verification record
+
+`HF_INFERENCE_VERIFICATION_FILE` is empty by default. When set, `InferenceVerificationStore` reads a bounded JSON file and accepts only sanitised attempt fields. A record matches only when its public model id, downstream provider and provider model id all match the current executable mapping. A failure or a previous provider does not verify the model.
+
+The operator command `backend/scripts/verify_hosted_model.py` is opt-in and never imported by the app:
+
+- requires `--confirm-paid-request`;
+- requires an already configured, allowlisted model;
+- makes one short non-streaming request and never retries;
+- records model, provider, timestamp, status, response status and duration;
+- stores no prompt, response text, token or headers;
+- maps auth, credits, model availability, timeout and rate-limit failures to separate attempt states.
+
+The Model Hub detail view exposes a copyable `HF_HOSTED_ENABLED` / `HF_HOSTED_ALLOWED_MODELS` snippet when configuration is required. The optional provider pin comes from validated Hub metadata. The snippet never contains `HF_TOKEN`.
+
 ### Caching and failure behaviour
 
 - Results and details share a bounded in-process LRU cache, default TTL 300 seconds.
@@ -107,7 +141,7 @@ Activation still follows the Phase 3 rule: the model must pass `HostedModelCatal
 
 - Outbound hosts are fixed constants; no user-supplied URL is fetched.
 - Model ids, authors, libraries, licences, sorts, cursors and search text are pattern-validated and length-limited.
-- `HF_TOKEN`, when configured, is sent only to the two official hosts. It is never returned, logged or included in an error.
+- `HF_TOKEN`, when configured, is sent only to the two official hosts. It is never returned, logged or included in an error. Verification records and configuration snippets contain no token.
 - Model-card HTML, scripts and styles are removed before plain text is returned; remote descriptions are treated as untrusted. File listings are names only; no repository code is executed.
 - Saved models are device-local summaries (`emberline.hub.saved.v1`) and have no effect on routing.
 

@@ -21,6 +21,56 @@ export type Compatibility =
   | 'GATED'
   | 'UNKNOWN';
 
+export type ModelLifecycle =
+  | 'DISCOVERED'
+  | 'HOSTED_READY'
+  | 'LOCAL_CANDIDATE'
+  | 'CONFIGURATION_REQUIRED'
+  | 'CONFIGURED_UNVERIFIED'
+  | 'MODEL_VERIFIED'
+  | 'INFERENCE_VERIFIED'
+  | 'UNAVAILABLE';
+
+export interface InferenceAttempt {
+  model_id: string;
+  repo_id: string | null;
+  provider: string;
+  provider_model_id: string;
+  checked_at: string;
+  status: string;
+  response_status: number | null;
+  duration_ms: number | null;
+  error_code: string | null;
+}
+
+export interface ModelStatus {
+  state: ModelLifecycle;
+  label: string;
+  reasons: string[];
+  readiness: {
+    discovery_confirmed: boolean;
+    provider_mapping_confirmed: boolean;
+    provider_connectivity_confirmed: boolean | null;
+    model_id_confirmed: boolean;
+    hosted_execution_configured: boolean;
+    inference_tested: boolean;
+  };
+  timestamps: {
+    provider_mapping_checked_at: string | null;
+    provider_connectivity_checked_at: string | null;
+    model_verified_at: string | null;
+    inference_verified_at: string | null;
+  };
+  last_inference_attempt: InferenceAttempt | null;
+}
+
+export interface HubExecution {
+  state: ModelLifecycle;
+  label: string;
+  executable: boolean;
+  inference_verified: boolean;
+}
+
 export interface HubModel {
   id: string;
   author: string;
@@ -49,6 +99,7 @@ export interface HubModel {
   files?: string[];
   file_count?: number;
   used_storage?: number | null;
+  execution?: HubExecution;
 }
 
 export interface HubSearchResponse {
@@ -62,11 +113,20 @@ export interface HubSearchResponse {
   cache_ttl_seconds: number;
 }
 
+export interface HubConfiguration {
+  allowlist_entry: string;
+  optional_pinned_entry: string | null;
+  env: string;
+  note: string;
+}
+
 export interface HubActivation {
   executable: boolean;
   mode: 'hosted' | 'allowlist_required' | 'local_candidate' | 'gated' | 'unsupported';
   model_id: string | null;
   message: string;
+  status?: ModelStatus;
+  configuration?: HubConfiguration | null;
 }
 
 export interface HubDetailResponse {
@@ -74,6 +134,7 @@ export interface HubDetailResponse {
   repository_url: string;
   executable: boolean;
   activation: HubActivation;
+  status?: ModelStatus;
   cached: boolean;
 }
 
@@ -89,6 +150,7 @@ export interface HubCardItem {
   hosted_available?: boolean;
   provider_count?: number;
   parameters?: number | null;
+  execution?: HubExecution;
 }
 
 export interface HubQuery {
@@ -254,6 +316,7 @@ export interface SavedHubModel {
   hosted_available?: boolean;
   provider_count?: number;
   parameters?: number | null;
+  execution?: HubExecution;
   savedAt: number;
 }
 
@@ -309,6 +372,7 @@ export function toSavedModel(model: HubCardItem): SavedHubModel {
     hosted_available: model.hosted_available,
     provider_count: model.provider_count,
     parameters: model.parameters,
+    execution: model.execution,
     savedAt: Date.now(),
   };
 }

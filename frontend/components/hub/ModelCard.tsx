@@ -2,6 +2,7 @@
 
 import { Bookmark, BookmarkCheck, ExternalLink } from 'lucide-react';
 import { CompatibilityBadge } from './CompatibilityBadge';
+import { LifecycleBadge } from './LifecycleBadge';
 import {
   formatCount,
   formatParameters,
@@ -45,7 +46,12 @@ export function ModelCard({
       <p className="hub-card-id">{model.id}</p>
 
       <div className="hub-card-badges">
-        <CompatibilityBadge label={model.compatibility} />
+        {model.execution && model.execution.label.toUpperCase() === model.compatibility ? null : (
+          <CompatibilityBadge label={model.compatibility} />
+        )}
+        {model.execution ? (
+          <LifecycleBadge state={model.execution.state} label={model.execution.label} />
+        ) : null}
         <span className="hub-task">{model.task ? model.task.replace(/-/g, ' ') : 'Task unknown'}</span>
       </div>
 
@@ -72,7 +78,11 @@ export function ModelCard({
 
       <div className="hub-card-foot">
         <span className="hub-hosted">
-          {model.hosted_available === true
+          {model.execution?.inference_verified
+            ? 'Inference verified'
+            : model.execution?.executable
+              ? 'Selectable in chat'
+              : model.hosted_available === true
             ? `Hosted · ${model.provider_count ?? 0} provider${model.provider_count === 1 ? '' : 's'}`
             : model.hosted_available === false
               ? 'No hosted provider'

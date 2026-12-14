@@ -1,19 +1,24 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Bookmark,
   BookmarkCheck,
+  Check,
+  Copy,
   ExternalLink,
+  Minus,
   RefreshCw,
   X,
 } from 'lucide-react';
 import { CompatibilityBadge } from './CompatibilityBadge';
+import { LifecycleBadge } from './LifecycleBadge';
 import {
   formatCount,
   formatDate,
   formatParameters,
   type HubDetailResponse,
+  type ModelStatus,
 } from '@/lib/hub';
 
 function Fact({ label, value }: { label: string; value: string | null }) {
@@ -26,6 +31,119 @@ function Fact({ label, value }: { label: string; value: string | null }) {
   );
 }
 
+function ReadinessRow({
+  label,
+  value,
+  note,
+}: {
+  label: string;
+  value: true | false | null;
+  note?: string | null;
+}) {
+  return (
+    <li className="hub-ready-row" data-state={value === null ? 'unknown' : String(value)}>
+      <span className="hub-ready-icon" aria-hidden="true">
+        {value === true ? <Check size={12} /> : value === false ? <X size={12} /> : <Minus size={12} />}
+      </span>
+      <span>{label}</span>
+      <span className="hub-ready-state">
+        {value === true ? 'Confirmed' : value === false ? 'Not confirmed' : 'Not checked'}
+      </span>
+      {note ? <span className="hub-ready-note">{note}</span> : null}
+    </li>
+  );
+}
+
+function Readiness({ status }: { status: ModelStatus }) {
+  const { readiness, timestamps } = status;
+  return (
+    <section className="hub-detail-section" aria-labelledby="hub-readiness-title">
+      <h3 id="hub-readiness-title">Execution readiness</h3>
+      <ul className="hub-readiness">
+        <ReadinessRow label="Hub discovery confirmed" value={readiness.discovery_confirmed} />
+        <ReadinessRow
+          label="Provider mapping confirmed"
+          value={readiness.provider_mapping_confirmed}
+          note={timestamps.provider_mapping_checked_at ? `Checked ${timestamps.provider_mapping_checked_at}` : null}
+        />
+        <ReadinessRow
+          label="Hosted route connectivity confirmed"
+          value={readiness.provider_connectivity_confirmed}
+          note={
+            timestamps.provider_connectivity_checked_at
+              ? `Checked ${timestamps.provider_connectivity_checked_at}`
+              : null
+          }
+        />
+        <ReadinessRow
+          label="Model ID confirmed"
+          value={readiness.model_id_confirmed}
+          note={timestamps.model_verified_at ? `Verified ${timestamps.model_verified_at}` : null}
+        />
+        <ReadinessRow
+          label="Hosted execution configured"
+          value={readiness.hosted_execution_configured}
+        />
+        <ReadinessRow
+          label="Actual inference tested"
+          value={readiness.inference_tested}
+          note={
+            timestamps.inference_verified_at
+              ? `Verified ${timestamps.inference_verified_at}`
+              : 'Only an explicit operator check can set this'
+          }
+        />
+      </ul>
+      {status.last_inference_attempt && !readiness.inference_tested ? (
+        <p className="hub-attempt" role="status">
+          Last inference attempt: {status.last_inference_attempt.status.replace(/_/g, ' ')} at{' '}
+          {status.last_inference_attempt.checked_at}
+          {status.last_inference_attempt.error_code
+            ? ` (${status.last_inference_attempt.error_code})`
+            : ''}
+          . No prompt or response text is stored.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function ConfigurationBlock({
+  configuration,
+}: {
+  configuration: NonNullable<HubDetailResponse['activation']['configuration']>;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(configuration.env);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <section className="hub-config" aria-labelledby="hub-config-title">
+      <div className="hub-config-head">
+        <h3 id="hub-config-title">Server configuration required</h3>
+        <button type="button" className="btn-ghost !py-1.5 !px-2.5 !text-[0.62rem]" onClick={() => void copy()}>
+          <Copy size={12} />
+          {copied ? 'Copied' : 'Copy snippet'}
+        </button>
+      </div>
+      <pre>{configuration.env}</pre>
+      {configuration.optional_pinned_entry ? (
+        <p>
+          Optional provider pin: <code>{configuration.optional_pinned_entry}</code>
+        </p>
+      ) : null}
+      <p>{configuration.note}</p>
+      <p className="hub-config-warning">No token is included. Emberline does not change server configuration.</p>
+    </section>
+  );
+}
+
 export function ModelDetailPanel({
   detail,
   loading,
@@ -33,6 +151,7 @@ export function ModelDetailPanel({
   saved,
   onSave,
   onRetry,
+  onRefreshStatus,
   onClose,
 }: {
   detail: HubDetailResponse | null;
@@ -41,6 +160,7 @@ export function ModelDetailPanel({
   saved: boolean;
   onSave: () => void;
   onRetry: () => void;
+  onRefreshStatus?: () => void;
   onClose: () => void;
 }) {
   useEffect(() => {
@@ -99,7 +219,12 @@ export function ModelDetailPanel({
         {model && !loading && !error ? (
           <div className="hub-detail-body">
             <div className="flex flex-wrap items-center gap-2">
-              <CompatibilityBadge label={model.compatibility} />
+              {detail?.status ? (
+                <LifecycleBadge state={detail.status.state} label={detail.status.label} />
+              ) : null}
+              {detail?.status?.label.toUpperCase() === model.compatibility ? null : (
+                <CompatibilityBadge label={model.compatibility} />
+              )}
               {model.gated ? <span className="hub-badge" data-tone="gated">GATED</span> : null}
               {model.hosted_available ? (
                 <span className="hub-pill">Hosted provider available</span>
@@ -122,6 +247,17 @@ export function ModelDetailPanel({
                 <ExternalLink size={13} />
                 Hugging Face
               </a>
+              {onRefreshStatus ? (
+                <button
+                  type="button"
+                  className="btn-ghost !py-1.5 !text-[0.7rem]"
+                  onClick={onRefreshStatus}
+                  title="Reload the server model catalogue after a configuration change"
+                >
+                  <RefreshCw size={13} />
+                  Reload server status
+                </button>
+              ) : null}
             </div>
 
             <p className="hub-description">
@@ -131,10 +267,19 @@ export function ModelDetailPanel({
 
             <div className="hub-activation" data-mode={detail?.activation.mode}>
               <strong>
-                {detail?.executable ? 'Enabled on this server' : 'Not executable here'}
+                {detail?.executable ? 'Executable on this server' : 'Not executable here'}
               </strong>
               <p>{detail?.activation.message}</p>
+              {detail?.status?.reasons.length ? (
+                <p className="hub-activation-reason">{detail.status.reasons.join(' ')}</p>
+              ) : null}
             </div>
+
+            {detail?.activation.configuration ? (
+              <ConfigurationBlock configuration={detail.activation.configuration} />
+            ) : null}
+
+            {detail?.status ? <Readiness status={detail.status} /> : null}
 
             <dl className="hub-facts">
               <Fact label="Publisher" value={model.author} />

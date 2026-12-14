@@ -16,6 +16,11 @@ from app.providers.huggingface import (
     HostedModelCatalog,
 )
 from app.providers.xai import XAIProvider
+from app.services.model_status import (
+    STATUS_LABELS,
+    InferenceVerificationStore,
+    catalogue_state,
+)
 
 VISION_TYPES = ("image/png", "image/jpeg", "image/webp")
 
@@ -143,6 +148,9 @@ class ModelRouter:
         # Model verification comes from provider metadata endpoints only.
         self._verification: dict[tuple[str, str], tuple[str, float]] = {}
         self._verification_lock = asyncio.Lock()
+        self.inference_verification = InferenceVerificationStore(
+            settings.hf_inference_verification_file
+        )
         # At most one background catalogue refresh runs at a time.
         self._discovery_task: asyncio.Task[None] | None = None
         # Forced refreshes are single-flight and rate limited by the caller.
@@ -197,6 +205,16 @@ class ModelRouter:
             return "unverified"
         return status
 
+    def _verification_checked_at(self, provider: str, remote_id: str) -> str | None:
+        if provider == "huggingface":
+            return self.hf_catalog.checked_at()
+        entry = self._verification.get((provider, remote_id))
+        if entry is None:
+            return None
+        checked = entry[1]
+        wall = time.time() - max(0.0, time.monotonic() - checked)
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wall))
+
     def available_models(self) -> list[dict[str, object]]:
         result: list[dict[str, object]] = []
         for info, remote_id in self._catalog():
@@ -222,16 +240,54 @@ class ModelRouter:
             payload["hosted_mapping_validated"] = (
                 verification == "verified" if provider_name == "huggingface" else None
             )
-            payload["inference_verified"] = False
-            payload["verification_level"] = self._verification_level(
-                provider_name, verification, provider_available
-            )
+            provider_model_id = remote_id
+            inference_provider = provider_name
             if provider_name == "huggingface":
                 hosted = self.hf_catalog.get(info.id)
                 if hosted is not None:
+                    provider_model_id = hosted.provider_model_id
+                    inference_provider = hosted.provider
                     payload["provider_model_id"] = hosted.provider_model_id
+                    payload["hosted_provider"] = hosted.provider
                     payload["provider_status"] = "live"
                     payload["licence"] = hosted.licence
+            inference = self.inference_verification.latest(
+                info.id, inference_provider, provider_model_id
+            )
+            inference_success = (
+                inference if inference and inference.get("status") == "success" else None
+            )
+            state = catalogue_state(
+                verification, provider_available, inference_success is not None
+            )
+            payload["inference_verified"] = inference_success is not None
+            payload["inference_verified_at"] = (
+                inference_success.get("checked_at") if inference_success else None
+            )
+            payload["last_inference_attempt"] = inference
+            payload["verification_checked_at"] = self._verification_checked_at(
+                provider_name, remote_id
+            )
+            health = self._health.get(provider_name)
+            payload["provider_last_checked"] = (
+                health.get("last_checked") if isinstance(health, dict) else None
+            )
+            payload["status"] = state
+            payload["status_label"] = STATUS_LABELS.get(state, state)
+            payload["status_reason"] = (
+                payload["unavailable_reason"]
+                if state == "UNAVAILABLE"
+                else "metadata verification is incomplete"
+                if state == "CONFIGURED_UNVERIFIED"
+                else None
+            )
+            payload["verification_level"] = (
+                "inference"
+                if inference_success is not None
+                else self._verification_level(
+                    provider_name, verification, provider_available
+                )
+            )
             result.append(payload)
         return result
 
@@ -527,6 +583,9 @@ class ModelRouter:
                 for model in models
                 if model.get("verification_status") == "verified"
             ]
+            inference_verified = [
+                model for model in models if model.get("inference_verified")
+            ]
             return name, {
                 "configured": True,
                 "available": available,
@@ -549,11 +608,14 @@ class ModelRouter:
                         "model_verified": model["model_verified"],
                         "verification_status": model["verification_status"],
                         "execution_status": model["execution_status"],
-                        "inference_verified": False,
+                        "status": model["status"],
+                        "status_label": model["status_label"],
+                        "inference_verified": model["inference_verified"],
+                        "inference_verified_at": model["inference_verified_at"],
                     }
                     for model in models
                 ],
-                "inference_verified": False,
+                "inference_verified": bool(inference_verified),
                 "last_checked": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
 

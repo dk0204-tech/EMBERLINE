@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, FileText, ImagePlus, Paperclip, Square, X } from 'lucide-react';
 import GlassSurface from '@/components/ai/GlassSurface';
 import { prepareImage } from '@/lib/image';
+import { modelSummary, verificationShort } from '@/lib/models';
 import {
   LOCAL_MODEL_ATTACHMENT_NOTICE,
   describeLocalState,
@@ -51,6 +52,7 @@ export function Composer({
   const [busyAttachment, setBusyAttachment] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const selectedModel = models.find((item) => item.id === model) ?? null;
 
   useEffect(() => {
     if (!draft) return;
@@ -229,31 +231,39 @@ export function Composer({
 
               <span className="spacer" />
 
-              <div className="select-wrap">
-                <label htmlFor="model-select" className="sr-only">
-                  Model
-                </label>
-                <select
-                  id="model-select"
-                  className="model-select"
-                  value={model ?? ''}
-                  onChange={(event) => onModelChange(event.target.value)}
-                  disabled={models.length === 0}
-                >
-                  {!model ? (
-                    <option value="" disabled>
-                      Choose a model
-                    </option>
-                  ) : null}
-                  {models.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                      {item.vision ? ' · vision' : ''}
-                      {item.provider && !isLocalModelId(item.id) ? ` · ${item.provider}` : ''}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown size={12} />
+              <div className="model-picker">
+                <div className="select-wrap">
+                  <label htmlFor="model-select" className="sr-only">
+                    Model
+                  </label>
+                  <select
+                    id="model-select"
+                    className="model-select"
+                    value={model ?? ''}
+                    onChange={(event) => onModelChange(event.target.value)}
+                    disabled={models.length === 0}
+                  >
+                    {!model ? (
+                      <option value="" disabled>
+                        Choose a model
+                      </option>
+                    ) : null}
+                    {models.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                        {item.vision ? ' · vision' : ''}
+                        {item.provider && !isLocalModelId(item.id) ? ` · ${item.provider}` : ''}
+                        {` · ${verificationShort(item)}`}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={12} />
+                </div>
+                {selectedModel ? (
+                  <span className="model-meta" aria-live="polite">
+                    {modelSummary(selectedModel)}
+                  </span>
+                ) : null}
               </div>
 
               {streaming ? (

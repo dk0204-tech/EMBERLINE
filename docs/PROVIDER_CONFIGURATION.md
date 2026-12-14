@@ -84,6 +84,34 @@ The fallback must be configured and support the requested capability. Before swi
 
 No discovery request starts inference. No saved model becomes executable. To enable a hosted model, follow the allowlist steps below, then restart the backend and verify with a real message.
 
+### Activation states
+
+A Hub detail view reports one lifecycle state: `DISCOVERED`, `HOSTED_READY`, `LOCAL_CANDIDATE`, `CONFIGURATION_REQUIRED`, `CONFIGURED_UNVERIFIED`, `MODEL_VERIFIED`, `INFERENCE_VERIFIED` or `UNAVAILABLE`.
+
+- Provider metadata can confirm a model id and reach `MODEL_VERIFIED`.
+- Only an explicit operator inference check can reach `INFERENCE_VERIFIED`.
+- `CONFIGURATION_REQUIRED` means the model passed hosted metadata validation but is absent from `HF_HOSTED_ALLOWED_MODELS`.
+- A provider outage keeps the last valid catalogue and does not turn a previously verified model into an inference failure.
+
+The detail view shows a copyable environment snippet for the missing allowlist entry. It contains the repository id, an optional provider pin from Hub metadata, and no token. Emberline never edits Render configuration.
+
+### Explicit inference check
+
+Use this only after checking provider pricing and credits. It makes one request and does not retry.
+
+```bash
+cd backend
+# Optional: set HF_INFERENCE_VERIFICATION_FILE to a writable path first.
+python scripts/verify_hosted_model.py \
+  --model org/model \
+  --provider together \
+  --confirm-paid-request
+```
+
+`--provider` is optional; if present it must match the validated pin. The output and the optional record contain the model, provider, timestamp, success or failure category, response status and duration. No prompt or response text is stored. A failed check never marks the model inference-verified.
+
+The command is not called at startup, during discovery, by model listing, by the frontend or by CI.
+
 ## Hugging Face hosted setup
 
 1. Create a fine-grained token at https://huggingface.co/settings/tokens with the **Make calls to Inference Providers** permission.

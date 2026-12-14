@@ -15,6 +15,7 @@ import {
   SAVED_HUB_KEY,
   type HubDetailResponse,
   type HubModel,
+  type ModelStatus,
   type SavedHubModel,
 } from '@/lib/hub';
 
@@ -212,6 +213,27 @@ describe('ModelCard', () => {
     expect(screen.getByText('llama3.1')).toBeInTheDocument();
   });
 
+  it('shows an execution state on a card without claiming inference', () => {
+    render(
+      <ModelCard
+        model={model({
+          execution: {
+            state: 'MODEL_VERIFIED',
+            label: 'Model verified',
+            executable: true,
+            inference_verified: false,
+          },
+        })}
+        saved={false}
+        onSave={() => undefined}
+        onOpen={() => undefined}
+      />,
+    );
+    expect(screen.getByText('Model verified')).toBeInTheDocument();
+    expect(screen.getByText('Selectable in chat')).toBeInTheDocument();
+    expect(screen.queryByText('Inference verified')).not.toBeInTheDocument();
+  });
+
   it('does not invent unknown values and exposes save and details actions', () => {
     const onSave = vi.fn();
     const onOpen = vi.fn();
@@ -231,6 +253,27 @@ describe('ModelCard', () => {
     expect(onOpen).toHaveBeenCalledOnce();
   });
 });
+
+const readinessStatus: ModelStatus = {
+  state: 'CONFIGURATION_REQUIRED',
+  label: 'Configuration required',
+  reasons: ['The model is not enabled in HF_HOSTED_ALLOWED_MODELS on this server.'],
+  readiness: {
+    discovery_confirmed: true,
+    provider_mapping_confirmed: true,
+    provider_connectivity_confirmed: null,
+    model_id_confirmed: false,
+    hosted_execution_configured: false,
+    inference_tested: false,
+  },
+  timestamps: {
+    provider_mapping_checked_at: '2026-12-14T10:00:00Z',
+    provider_connectivity_checked_at: null,
+    model_verified_at: null,
+    inference_verified_at: null,
+  },
+  last_inference_attempt: null,
+};
 
 describe('ModelDetailPanel', () => {
   it('shows a loading state while metadata is fetched', () => {
@@ -264,6 +307,43 @@ describe('ModelDetailPanel', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Hugging Face did not respond in time.');
     fireEvent.click(screen.getByRole('button', { name: /try again/i }));
     expect(onRetry).toHaveBeenCalledOnce();
+  });
+
+  it('shows readiness checks and a copyable configuration snippet', () => {
+    const configured: HubDetailResponse = {
+      ...detail,
+      executable: false,
+      status: readinessStatus,
+      activation: {
+        ...detail.activation,
+        mode: 'allowlist_required',
+        configuration: {
+          allowlist_entry: 'meta-llama/Llama-3.1-8B-Instruct',
+          optional_pinned_entry: 'meta-llama/Llama-3.1-8B-Instruct@together',
+          env: 'HF_HOSTED_ENABLED=true\nHF_HOSTED_ALLOWED_MODELS=meta-llama/Llama-3.1-8B-Instruct',
+          note: 'Restart the service after the change.',
+        },
+      },
+    };
+    render(
+      <ModelDetailPanel
+        detail={configured}
+        loading={false}
+        error={null}
+        saved={false}
+        onSave={() => undefined}
+        onRetry={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.getByText('Configuration required')).toBeInTheDocument();
+    expect(screen.getByText('Execution readiness')).toBeInTheDocument();
+    expect(screen.getByText('Provider mapping confirmed')).toBeInTheDocument();
+    expect(screen.getByText('Hosted execution configured')).toBeInTheDocument();
+    expect(screen.getByText('Not checked')).toBeInTheDocument();
+    expect(screen.getByText(/HF_HOSTED_ALLOWED_MODELS=meta-llama/)).toBeInTheDocument();
+    expect(screen.getByText('Copy snippet')).toBeInTheDocument();
+    expect(screen.getByText(/No token is included/)).toBeInTheDocument();
   });
 
   it('renders provider metadata, activation state and classification', () => {

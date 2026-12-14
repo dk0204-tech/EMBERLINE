@@ -74,7 +74,8 @@ async function request<T>(path: string, init?: RequestInit & { token?: string | 
 
 export const api = {
   publicConfig: () => request<PublicConfig>('/api/v1/config/public'),
-  models: () => request<ModelsResponse>('/api/v1/models'),
+  models: (refresh = false) =>
+    request<ModelsResponse>(`/api/v1/models${refresh ? '?refresh=true' : ''}`),
   discoverModels: (query: HubQuery) =>
     request<HubSearchResponse>(
       `/api/v1/models/discover?${new URLSearchParams(buildDiscoverParams(query)).toString()}`,

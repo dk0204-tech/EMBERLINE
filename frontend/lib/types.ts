@@ -69,6 +69,19 @@ export interface ModelInfo {
   image_types: string[];
   description: string;
   free_tier: boolean;
+  execution_mode?: string;
+  configured?: boolean;
+  provider_available?: boolean | null;
+  verification_status?: string;
+  verification_level?: string;
+  model_verified?: boolean;
+  inference_verified?: boolean;
+  inference_verified_at?: string | null;
+  status?: string;
+  status_label?: string;
+  status_reason?: string | null;
+  provider_model_id?: string;
+  hosted_provider?: string;
 }
 
 export interface ModelsResponse {
@@ -83,7 +96,18 @@ export interface ProviderStatus {
   available: boolean;
   error: string | null;
   capabilities: string[];
-  models: { id: string; remote_id: string; vision: boolean }[];
+  models: {
+    id: string;
+    remote_id: string;
+    vision: boolean;
+    model_verified?: boolean;
+    verification_status?: string;
+    execution_status?: string;
+    status?: string;
+    status_label?: string;
+    inference_verified?: boolean;
+    inference_verified_at?: string | null;
+  }[];
   last_checked: string | null;
 }
 

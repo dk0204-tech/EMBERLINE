@@ -21,6 +21,7 @@ Coverage:
 | Gemini/Groq streaming and error mapping | `tests/test_provider_regression.py` |
 | Hugging Face mapping, discovery, streaming, errors | `tests/test_huggingface.py` |
 | Model Hub search, filters, pagination, detail, cache, outages, limits | `tests/test_model_hub.py` |
+| Model lifecycle, activation, inference records, readiness | `tests/test_phase5_activation.py` |
 | SSE chat, stop, persistence | `tests/test_chat.py`, `tests/test_streaming.py` |
 | Context trimming and notice | `tests/test_context.py` |
 | Upload signatures, limits, PDF/TXT/DOCX, OCR errors | `tests/test_ocr.py`, `tests/test_upload.py` |
@@ -131,6 +132,19 @@ Confirm real IDs, non-invented counts, a working `next_cursor` when more results
 5. Stopping the backend's network access shows a discovery error, while chat and the model selector still load.
 
 Record the label counts from the pages you actually read as a sample, not as the size of the whole Hub. Metadata presence is not inference verification.
+
+## Hosted inference verification
+
+The automated tests use mocks and make no paid request. An operator may run one explicit check after approving the possible charge:
+
+```bash
+cd backend
+python scripts/verify_hosted_model.py --model org/model --confirm-paid-request
+```
+
+The model must already be configured and allowlisted. The script does not retry. It prints the provider, timestamp, status, response status and duration, but never the prompt, answer or token. Set `HF_INFERENCE_VERIFICATION_FILE` to persist the record; the Model Hub detail view then shows `INFERENCE_VERIFIED`. A failed check stays failed and must not be reported as inference-verified.
+
+Never put this command in CI, startup, discovery or a frontend route.
 
 ## CI
 

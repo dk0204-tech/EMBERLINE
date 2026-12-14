@@ -54,7 +54,7 @@ More captures and notes are in [`docs/screenshots/`](docs/screenshots/README.md)
 | Model discovery | Real public Hugging Face Hub and Inference Providers metadata; no weights downloaded, no inference |
 | Rate limits | Durable PostgreSQL counters shared across workers; local fallback without a database |
 | Auth | Real Supabase email/password when configured |
-| Tests | Backend mocked-provider tests and frontend unit tests; no live-provider tests without credentials |
+| Tests | Backend mocked-provider tests and frontend unit tests; no live-provider tests and no paid inference in automated checks |
 
 No live provider call is made in automated tests. Configure keys and run the production checklist before you claim a provider works.
 
@@ -84,7 +84,20 @@ backend/ (FastAPI in Docker on Render, Tesseract installed)
 
 ### Model Hub discovery versus execution
 
-The Hub page at `/models` reads public Hugging Face metadata. It is not the chat model selector and cannot enable inference. `GET /api/v1/models` remains the only executable catalogue. A discovered repository receives one label: `HOSTED READY`, `LOCAL CANDIDATE`, `DISCOVERABLE`, `UNSUPPORTED`, `GATED` or `UNKNOWN`. Hosted models still require `HF_HOSTED_ALLOWED_MODELS`; local candidates are not downloaded or installed. Saved models live in this browser only. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#model-hub-discovery-and-execution) and [EMBERLINE_PHASE_4_REPORT.md](EMBERLINE_PHASE_4_REPORT.md).
+The Hub page at `/models` reads public Hugging Face metadata. It is not the chat model selector and cannot enable inference. `GET /api/v1/models` remains the only executable catalogue. A discovered repository receives one compatibility label: `HOSTED READY`, `LOCAL CANDIDATE`, `DISCOVERABLE`, `UNSUPPORTED`, `GATED` or `UNKNOWN`.
+
+The detail view also shows a lifecycle state: `DISCOVERED`, `HOSTED_READY`, `LOCAL_CANDIDATE`, `CONFIGURATION_REQUIRED`, `CONFIGURED_UNVERIFIED`, `MODEL_VERIFIED`, `INFERENCE_VERIFIED` or `UNAVAILABLE`. Provider metadata can reach `MODEL_VERIFIED`. Only an explicit operator command can reach `INFERENCE_VERIFIED`. Hosted models still require `HF_HOSTED_ALLOWED_MODELS`; local candidates are not downloaded or installed. Saved models live in this browser only.
+
+To make one approved hosted inference check (it may incur charges, and it never retries):
+
+```bash
+cd backend
+python scripts/verify_hosted_model.py \
+  --model org/model \
+  --confirm-paid-request
+```
+
+Set `HF_INFERENCE_VERIFICATION_FILE` to a writable path to show the timestamp in the Hub. The record stores no prompt, response text or token. See [EMBERLINE_PHASE_5_REPORT.md](EMBERLINE_PHASE_5_REPORT.md).
 
 ### Technology
 
@@ -215,6 +228,7 @@ Add the Supabase values to both `.env` files and run the migrations in order: `0
 | `HF_HOSTED_ALLOWED_MODELS` | optional | Comma-separated `org/model` or `org/model@provider` entries |
 | `HF_HOSTED_DEFAULT_MODEL` | optional | Preferred hosted model when it is the only provider |
 | `HF_HOSTED_REQUEST_TIMEOUT` | no | Default `60` seconds |
+| `HF_INFERENCE_VERIFICATION_FILE` | optional | Operator-owned JSON record of explicit inference checks; empty by default |
 | `HUB_CACHE_TTL_SECONDS` | no | Discovery cache lifetime, default `300` |
 | `HUB_REQUEST_TIMEOUT_SECONDS` | no | Hub metadata timeout, default `8` |
 | `HUB_RATE_LIMIT_PER_MINUTE` | no | Discovery requests per user/IP per minute, default `30` |
@@ -314,7 +328,7 @@ npm run typecheck
 npm run build
 ```
 
-Covers guest storage, title derivation, SSE parsing, stream error handling, brand and presets, plus Model Hub formatting, query parameters, saved models, cards, detail view and loading/error states.
+Covers guest storage, title derivation, SSE parsing, stream error handling, brand and presets, plus Model Hub formatting, query parameters, saved models, cards, detail/readiness states, activation configuration snippets and model selector metadata.
 
 Not covered automatically: live provider calls (need your keys), real Supabase RLS and two-user isolation, real Tesseract OCR on the host, Docker startup on this machine, real WebGL rendering and browser end-to-end flows. See [docs/TESTING.md](docs/TESTING.md) for the manual checks and exact evidence to record.
 

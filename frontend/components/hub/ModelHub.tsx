@@ -715,6 +715,11 @@ export function ModelHub() {
             toggleSaved(model);
           }}
           onRetry={() => setDetailRetry((value) => value + 1)}
+          onRefreshStatus={() => {
+            void api.models(true).catch(() => undefined).finally(() => {
+              setDetailRetry((value) => value + 1);
+            });
+          }}
           onClose={() => {
             setDetailId(null);
             setDetail(null);

@@ -94,6 +94,8 @@ export interface PublicConfig {
   guest_mode: boolean;
   persistence_enabled: boolean;
   image_generation_enabled: boolean;
+  image_model?: string;
+  image_model_label?: string;
   storage_enabled?: boolean;
   ocr_enabled: boolean;
   max_upload_mb: number;

@@ -16,6 +16,7 @@ import httpx
 from app.core.config import Settings
 from app.core.errors import ProviderError
 from app.providers.base import ChatProvider, ChatTurn, ImageInput, ModelCapabilities
+from app.providers.transport import status_error, transport_error
 
 logger = logging.getLogger("emberline.provider.xai")
 
@@ -66,25 +67,6 @@ class XAIProvider(ChatProvider):
                 messages.append({"role": turn.role, "content": turn.content})
         return messages
 
-    @staticmethod
-    def _raise_for_status(status: int, body: str) -> None:
-        logger.warning("xai_error status=%s", status)
-        if status == 429:
-            raise ProviderError(
-                "provider_rate_limited",
-                "The xAI rate limit or credit limit is reached. Please wait and try again.",
-                429,
-            )
-        if status in (401, 403):
-            raise ProviderError(
-                "provider_auth_failed", "The xAI API key was rejected by the provider.", 502
-            )
-        if status == 404:
-            raise ProviderError(
-                "model_not_available", "The configured xAI model is not available to this key.", 400
-            )
-        raise ProviderError("provider_error", f"The xAI request failed ({status}).", 502)
-
     async def stream_response(
         self, turns: list[ChatTurn], model: str, system: str | None = None
     ) -> AsyncIterator[str]:
@@ -105,34 +87,44 @@ class XAIProvider(ChatProvider):
         emitted = False
         # The async context manager closes the upstream response when this
         # generator is closed, which cancels the provider request.
-        async with client.stream(
-            "POST", f"{self.settings.xai_base_url.rstrip('/')}/chat/completions", json=body, headers=headers
-        ) as response:
-            if response.status_code != 200:
-                raw = await response.aread()
-                self._raise_for_status(response.status_code, raw.decode("utf-8", "replace"))
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if not payload or payload == "[DONE]":
-                    continue
-                try:
-                    event = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                if "error" in event:
-                    logger.warning("xai_stream_error")
-                    raise ProviderError("provider_error", "xAI reported an error during generation.", 502)
-                for choice in event.get("choices", []):
-                    delta = choice.get("delta", {}).get("content")
-                    if delta:
-                        emitted = True
-                        yield delta
-                    if choice.get("finish_reason") == "content_filter":
+        try:
+            async with client.stream(
+                "POST",
+                f"{self.settings.xai_base_url.rstrip('/')}/chat/completions",
+                json=body,
+                headers=headers,
+            ) as response:
+                if response.status_code != 200:
+                    await response.aread()
+                    raise status_error(response.status_code, provider="xai")
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    try:
+                        event = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    if "error" in event:
+                        logger.warning("xai_stream_error")
                         raise ProviderError(
-                            "content_filtered", "The model declined this request.", 400
+                            "provider_error", "xAI reported an error during generation.", 502
                         )
+                    for choice in event.get("choices", []):
+                        delta = choice.get("delta", {}).get("content")
+                        if delta:
+                            emitted = True
+                            yield delta
+                        if choice.get("finish_reason") == "content_filter":
+                            raise ProviderError(
+                                "content_filtered", "The model declined this request.", 400
+                            )
+        except ProviderError:
+            raise
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise transport_error(exc, provider="xai", emitted=emitted) from exc
         if not emitted:
             raise ProviderError(
                 "empty_response",
@@ -140,9 +132,10 @@ class XAIProvider(ChatProvider):
                 502,
             )
 
-    async def health_check(self) -> bool:
+    async def model_ids(self) -> set[str] | None:
+        """List model ids from the metadata endpoint. No generation happens."""
         if not self.configured:
-            return False
+            return None
         try:
             client = await self._get_client()
             response = await client.get(
@@ -150,9 +143,27 @@ class XAIProvider(ChatProvider):
                 headers={"Authorization": f"Bearer {self.settings.xai_api_key}"},
                 timeout=10.0,
             )
-            return response.status_code == 200
         except httpx.HTTPError:
-            return False
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        models = payload.get("data")
+        if not isinstance(models, list):
+            return None
+        return {
+            entry["id"]
+            for entry in models
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+        }
+
+    async def health_check(self) -> bool:
+        return await self.model_ids() is not None
 
     async def model_capabilities(self, model: str) -> ModelCapabilities:
         # Grok 4.7 and later text models accept image input. The configured model

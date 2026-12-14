@@ -18,6 +18,7 @@ import {
   LOCAL_MODEL_INFO,
   deviceLabel,
   isLocalModelId,
+  restoreModelId,
 } from '@/lib/local-inference/model-config';
 import { disposeLocalModelClient } from '@/lib/local-inference/local-model-client';
 import {
@@ -153,7 +154,7 @@ export function ChatWorkspace() {
         setModel((current) => current && data.models.some((m) => m.id === current) ? current : data.default);
         if (data.models.length === 0) {
           setModelsError(
-            'No AI provider is configured on the server. Add XAI_API_KEY, GEMINI_API_KEY or GROQ_API_KEY in the backend environment.',
+            'No cloud model is configured on the server. Add XAI_API_KEY, GEMINI_API_KEY or GROQ_API_KEY, or set HF_TOKEN with HF_HOSTED_ENABLED=true. The local Qwen model stays available in the model list.',
           );
         }
       } else {
@@ -254,6 +255,11 @@ export function ChatWorkspace() {
     );
   };
 
+  const restoreConversationModel = (candidate?: string | null) => {
+    const restored = restoreModelId(candidate, modelOptions);
+    if (restored) setModel(restored);
+  };
+
   const selectConversation = async (id: string) => {
     setSidebarOpen(false);
     // Attachments belong to one conversation and never follow the user to another.
@@ -263,11 +269,13 @@ export function ChatWorkspace() {
       if (remoteHistory && token) {
         const detail = await api.conversation(id, token);
         chat.setMessages(mapRemoteMessages(detail.messages));
+        restoreConversationModel(detail.model);
         setActiveId(id);
       } else {
         const found = guestRef.current.find((item) => item.id === id);
         if (found) {
           chat.setMessages(found.messages);
+          restoreConversationModel(found.model);
           setActiveId(id);
         }
       }

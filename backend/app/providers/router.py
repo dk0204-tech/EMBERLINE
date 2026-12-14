@@ -140,6 +140,11 @@ class ModelRouter:
         }
         self._health: dict[str, dict[str, object]] = {}
         self._health_checked = 0.0
+        # Model verification comes from provider metadata endpoints only.
+        self._verification: dict[tuple[str, str], tuple[str, float]] = {}
+        self._verification_lock = asyncio.Lock()
+        # At most one background catalogue refresh runs at a time.
+        self._discovery_task: asyncio.Task[None] | None = None
 
     def provider(self, name: str) -> ChatProvider:
         if name not in self.providers:
@@ -165,13 +170,47 @@ class ModelRouter:
         )
         return pairs
 
+    def _provider_available(self, provider: str) -> bool | None:
+        health = self._health.get(provider)
+        if not health or not health.get("configured"):
+            return None
+        return bool(health.get("available"))
+
+    def _verification_status(self, provider: str, model_id: str, remote_id: str) -> str:
+        """Return verified, unverified or unavailable from cached metadata.
+
+        A model is never marked unavailable only because it was not checked.
+        """
+        if provider == "huggingface":
+            if self.hf_catalog.get(model_id) is None:
+                return "unavailable"
+            return "verified" if self.hf_catalog.checked_at() else "unverified"
+        entry = self._verification.get((provider, remote_id))
+        if entry is None:
+            return "unverified"
+        status, checked = entry
+        if time.monotonic() - checked > max(30, self.settings.provider_health_ttl_seconds):
+            return "unverified"
+        return status
+
     def available_models(self) -> list[dict[str, object]]:
         result: list[dict[str, object]] = []
         for info, remote_id in self._catalog():
             payload = info.as_dict()
             payload["remote_id"] = remote_id
             payload["configured"] = True
-            if payload["provider"] == "huggingface":
+            provider_name = str(payload["provider"])
+            provider_available = self._provider_available(provider_name)
+            verification = self._verification_status(provider_name, info.id, remote_id)
+            payload["provider_available"] = provider_available
+            payload["model_verified"] = verification == "verified"
+            payload["verification_status"] = verification
+            payload["execution_status"] = (
+                "unavailable"
+                if provider_available is False or verification == "unavailable"
+                else "available"
+            )
+            if provider_name == "huggingface":
                 hosted = self.hf_catalog.get(info.id)
                 if hosted is not None:
                     payload["provider_model_id"] = hosted.provider_model_id
@@ -275,22 +314,96 @@ class ModelRouter:
                 ],
                 "errors": self.hf_catalog.errors(),
                 "last_checked": self.hf_catalog.checked_at(),
+                "stale": self.hf_catalog.stale(
+                    float(self.settings.provider_health_ttl_seconds)
+                ),
+                "refreshing": self._catalog_refreshing(),
+                "last_error": self.hf_catalog.last_error(),
             },
         }
 
+    def _catalog_refreshing(self) -> bool:
+        return self._discovery_task is not None and not self._discovery_task.done()
+
     async def ensure_huggingface_catalog(self, refresh: bool = False) -> None:
-        """Refresh the validated hosted catalog. Never raises."""
+        """Keep the hosted catalogue fresh without blocking model listing.
+
+        A normal call returns the cached catalogue at once and starts one
+        background refresh when the cache is stale. ``refresh=True`` is the
+        explicit operator request and waits for the result.
+        """
         provider = self.providers.get("huggingface")
         if not isinstance(provider, HuggingFaceProvider) or not provider.configured:
             return
-        if not refresh and not self.hf_catalog.stale(
-            float(self.settings.provider_health_ttl_seconds)
-        ):
+        if refresh:
+            await self._refresh_huggingface_catalog()
+            return
+        if not self.hf_catalog.stale(float(self.settings.provider_health_ttl_seconds)):
+            return
+        if self._catalog_refreshing():
+            return
+        self._discovery_task = asyncio.ensure_future(self._background_refresh())
+
+    async def _background_refresh(self) -> None:
+        try:
+            await self._refresh_huggingface_catalog()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - listing must never break
+            logger.exception("huggingface_background_refresh_failed")
+
+    async def _refresh_huggingface_catalog(self) -> None:
+        provider = self.providers.get("huggingface")
+        if not isinstance(provider, HuggingFaceProvider) or not provider.configured:
             return
         try:
             await asyncio.wait_for(provider.discover(), timeout=25.0)
+        except asyncio.TimeoutError:
+            self.hf_catalog.mark_failure("hf_timeout")
+            logger.warning("huggingface_discovery_timeout")
+        except asyncio.CancelledError:
+            raise
         except Exception:  # noqa: BLE001 - discovery must not break startup or listing
+            self.hf_catalog.mark_failure("hf_discovery_failed")
             logger.exception("huggingface_discovery_failed")
+
+    async def wait_for_catalog_refresh(self) -> None:
+        """Wait for the running background refresh, if there is one."""
+        task = self._discovery_task
+        if task is None:
+            return
+        try:
+            await task
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - caller only wants the result
+            return
+
+    async def verify_models(self) -> None:
+        """Check configured model ids against provider metadata endpoints.
+
+        No inference request is made. A failed metadata call leaves every
+        model unverified instead of claiming that it is unavailable.
+        """
+        async with self._verification_lock:
+            now = time.monotonic()
+            for name, provider in self.providers.items():
+                if name == "huggingface" or not getattr(provider, "configured", False):
+                    continue
+                try:
+                    ids = await asyncio.wait_for(provider.model_ids(), timeout=10.0)
+                except Exception:  # noqa: BLE001 - verification must never raise
+                    ids = None
+                for info, remote_id in self._catalog():
+                    if info.provider != name:
+                        continue
+                    if ids is None:
+                        status = "unverified"
+                    elif remote_id in ids:
+                        status = "verified"
+                    else:
+                        status = "unavailable"
+                    self._verification[(name, remote_id)] = (status, now)
 
     async def health(self, refresh: bool = False) -> dict[str, object]:
         now = time.monotonic()
@@ -323,11 +436,16 @@ class ModelRouter:
                 available = False
             if not available:
                 error = "Provider did not answer the health check."
+            verified = [
+                model
+                for model in models
+                if model.get("verification_status") == "verified"
+            ]
             return name, {
                 "configured": True,
                 "available": available,
                 "credentials_valid": available,
-                "model_verified": False,
+                "model_verified": bool(verified),
                 "error": error,
                 "capabilities": sorted(
                     {
@@ -338,11 +456,19 @@ class ModelRouter:
                     }
                 ),
                 "models": [
-                    {"id": model["id"], "remote_id": model["remote_id"], "vision": model["vision"]}
+                    {
+                        "id": model["id"],
+                        "remote_id": model["remote_id"],
+                        "vision": model["vision"],
+                        "model_verified": model["model_verified"],
+                        "verification_status": model["verification_status"],
+                    }
                     for model in models
                 ],
                 "last_checked": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
+
+        await self.verify_models()
 
         configured = self.settings.provider_configuration()
         results = await asyncio.gather(
@@ -353,5 +479,13 @@ class ModelRouter:
         return dict(self._health)
 
     async def close(self) -> None:
+        task = self._discovery_task
+        self._discovery_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 - shutdown is best effort
+                pass
         for provider in self.providers.values():
             await provider.aclose()

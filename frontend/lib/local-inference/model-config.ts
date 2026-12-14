@@ -45,7 +45,7 @@ export const LOCAL_MODEL_SYSTEM_PROMPT =
 export const LOCAL_MODEL_INFO: ModelInfo = {
   id: LOCAL_MODEL_ID,
   label: LOCAL_MODEL_LABEL,
-  provider: 'browser',
+  provider: LOCAL_MODEL_PROVIDER,
   vision: false,
   streaming: true,
   context_window: LOCAL_MODEL_LIMITS.contextWindow,
@@ -58,6 +58,15 @@ export const LOCAL_MODEL_INFO: ModelInfo = {
 
 export function isLocalModelId(id: string | null | undefined): boolean {
   return id === LOCAL_MODEL_ID;
+}
+
+/** Return a stored conversation model only when the current list offers it. */
+export function restoreModelId(
+  candidate: string | null | undefined,
+  models: Pick<ModelInfo, 'id'>[],
+): string | null {
+  if (!candidate) return null;
+  return models.some((item) => item.id === candidate) ? candidate : null;
 }
 
 export function deviceLabel(device: LocalDevice | null): string {

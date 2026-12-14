@@ -441,7 +441,63 @@ async def test_discovery_rejects_invalid_allowlist_entry() -> None:
     provider = provider_with(hub_handler(), settings(hf_hosted_allowed_models="not a model id"))
     result = await provider.discover()
     assert result.models == []
-    assert result.errors == {"configuration": "hf_invalid_model_id"}
+    assert result.errors == {"not a model id": "hf_invalid_model_id"}
+
+
+async def test_one_invalid_entry_does_not_remove_valid_models() -> None:
+    s = settings(
+        hf_hosted_allowed_models=(
+            f"not a model id, {MODEL}@together, broken/id@bad provider, other model, {MODEL}"
+        )
+    )
+    provider = provider_with(hub_handler(), s)
+    result = await provider.discover()
+    assert [model.public_id for model in result.models] == [f"hf:{MODEL}"]
+    assert result.models[0].provider == "together"
+    assert result.errors["not a model id"] == "hf_invalid_model_id"
+    assert result.errors["broken/id@bad provider"] == "hf_invalid_provider_id"
+    assert result.errors["other model"] == "hf_invalid_model_id"
+    assert set(result.errors) == {
+        "not a model id",
+        "broken/id@bad provider",
+        "other model",
+    }
+
+
+async def test_repeated_allowlist_entries_are_deduplicated() -> None:
+    s = settings(hf_hosted_allowed_models=f"{MODEL}, {MODEL}, {MODEL}@together")
+    provider = provider_with(hub_handler(), s)
+    result = await provider.discover()
+    assert [model.public_id for model in result.models] == [f"hf:{MODEL}"]
+    assert result.errors == {}
+
+
+async def test_hub_outage_keeps_the_previous_catalogue() -> None:
+    async def offline(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("hub down")
+
+    provider = provider_with(hub_handler())
+    assert (await provider.discover()).models
+    provider._client = httpx.AsyncClient(transport=httpx.MockTransport(offline))
+    result = await provider.discover()
+    assert [model.public_id for model in result.models] == [f"hf:{MODEL}"]
+    assert provider.catalog.get(f"hf:{MODEL}") is not None
+    assert result.errors == {MODEL: "hub_unreachable"}
+    assert provider.catalog.last_error() == "hub_unreachable"
+
+
+async def test_bad_metadata_still_replaces_the_catalogue() -> None:
+    async def rejected(_: httpx.Request) -> httpx.Response:
+        payload = mapping()
+        payload["gated"] = "auto"
+        return httpx.Response(200, json=payload)
+
+    provider = provider_with(hub_handler())
+    assert (await provider.discover()).models
+    provider._client = httpx.AsyncClient(transport=httpx.MockTransport(rejected))
+    result = await provider.discover()
+    assert result.models == []
+    assert provider.catalog.get(f"hf:{MODEL}") is None
 
 
 # ------------------------------ model registry ------------------------------
@@ -508,6 +564,93 @@ async def test_ensure_catalog_calls_discovery(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(router.providers["huggingface"], "discover", fake_discover)
     await router.ensure_huggingface_catalog(refresh=True)
     assert calls == [True]
+
+
+async def test_stale_catalogue_refreshes_in_the_background(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    router = router_with_hosted()
+    # Make the catalogue stale without losing the models.
+    router.hf_catalog._checked_at = 0.0
+    release = asyncio.Event()
+    calls: list[bool] = []
+
+    async def slow_discover():
+        calls.append(True)
+        await release.wait()
+
+    monkeypatch.setattr(router.providers["huggingface"], "discover", slow_discover)
+    await asyncio.wait_for(router.ensure_huggingface_catalog(), timeout=0.5)
+    await asyncio.sleep(0)  # let the scheduled task start
+    # The call returned while discovery is still running.
+    assert calls == [True]
+    assert router.hf_catalog.get(f"hf:{MODEL}") is not None
+    assert router.catalog_public()["hosted_discovery"]["refreshing"] is True
+    release.set()
+    await router.wait_for_catalog_refresh()
+    assert router.catalog_public()["hosted_discovery"]["refreshing"] is False
+
+
+async def test_simultaneous_model_lists_start_one_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    router = router_with_hosted()
+    router.hf_catalog._checked_at = 0.0
+    release = asyncio.Event()
+    calls: list[bool] = []
+
+    async def slow_discover():
+        calls.append(True)
+        await release.wait()
+
+    monkeypatch.setattr(router.providers["huggingface"], "discover", slow_discover)
+    await asyncio.gather(*(router.ensure_huggingface_catalog() for _ in range(5)))
+    assert calls == [True]
+    release.set()
+    await router.wait_for_catalog_refresh()
+
+
+async def test_fresh_catalogue_does_not_discover(monkeypatch: pytest.MonkeyPatch) -> None:
+    router = router_with_hosted()
+    called = False
+
+    async def fake_discover():
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(router.providers["huggingface"], "discover", fake_discover)
+    await router.ensure_huggingface_catalog()
+    assert called is False
+
+
+async def test_discovery_timeout_keeps_the_catalogue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    router = router_with_hosted()
+
+    async def timeout_discover():
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(router.providers["huggingface"], "discover", timeout_discover)
+    await router.ensure_huggingface_catalog(refresh=True)
+    assert router.hf_catalog.get(f"hf:{MODEL}") is not None
+    discovery = router.catalog_public()["hosted_discovery"]
+    assert discovery["last_error"] == "hf_timeout"
+    assert discovery["errors"] == {}
+
+
+async def test_no_credentials_means_no_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    router = ModelRouter(settings(hf_hosted_enabled=False))
+    called = False
+
+    async def fake_discover():
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(router.providers["huggingface"], "discover", fake_discover)
+    await router.ensure_huggingface_catalog()
+    assert called is False
+    assert router.catalog_public()["hosted_discovery"]["enabled"] is False
 
 
 async def test_models_endpoint_exposes_execution_mode(client) -> None:

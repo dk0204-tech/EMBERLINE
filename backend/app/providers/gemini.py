@@ -9,6 +9,7 @@ import httpx
 from app.core.config import Settings
 from app.core.errors import ProviderError
 from app.providers.base import ChatProvider, ChatTurn, ImageInput
+from app.providers.transport import status_error, transport_error
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -61,21 +62,6 @@ class GeminiProvider(ChatProvider):
             body["systemInstruction"] = {"parts": [{"text": system}]}
         return body
 
-    @staticmethod
-    def _raise_for_status(status: int, body: str) -> None:
-        if status == 429:
-            raise ProviderError(
-                "provider_rate_limited",
-                "The Gemini free-tier limit is reached. Please wait and try again.",
-                429,
-            )
-        if status in (401, 403):
-            raise ProviderError(
-                "provider_auth_failed", "The Gemini API key was rejected by the provider.", 502
-            )
-        logger.warning("gemini_error status=%s", status)
-        raise ProviderError("provider_error", f"The Gemini request failed ({status}).", 502)
-
     async def stream_response(
         self, turns: list[ChatTurn], model: str, system: str | None = None
     ) -> AsyncIterator[str]:
@@ -88,36 +74,43 @@ class GeminiProvider(ChatProvider):
             "Content-Type": "application/json",
         }
         emitted = False
-        async with client.stream(
-            "POST", url, params={"alt": "sse"}, json=self._body(turns, system), headers=headers
-        ) as response:
-            if response.status_code != 200:
-                raw = await response.aread()
-                self._raise_for_status(response.status_code, raw.decode("utf-8", "replace"))
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if not payload or payload == "[DONE]":
-                    continue
-                try:
-                    event = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                if "error" in event:
-                    logger.warning("gemini_stream_error")
-                    raise ProviderError("provider_error", "Gemini reported an error during generation.", 502)
-                for candidate in event.get("candidates", []):
-                    for part in candidate.get("content", {}).get("parts", []):
-                        text = part.get("text")
-                        if text:
-                            emitted = True
-                            yield text
-                    reason = candidate.get("finishReason")
-                    if reason in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"):
+        try:
+            async with client.stream(
+                "POST", url, params={"alt": "sse"}, json=self._body(turns, system), headers=headers
+            ) as response:
+                if response.status_code != 200:
+                    await response.aread()
+                    raise status_error(response.status_code, provider="gemini")
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    try:
+                        event = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    if "error" in event:
+                        logger.warning("gemini_stream_error")
                         raise ProviderError(
-                            "content_filtered", "The model declined this request.", 400
+                            "provider_error", "Gemini reported an error during generation.", 502
                         )
+                    for candidate in event.get("candidates", []):
+                        for part in candidate.get("content", {}).get("parts", []):
+                            text = part.get("text")
+                            if text:
+                                emitted = True
+                                yield text
+                        reason = candidate.get("finishReason")
+                        if reason in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"):
+                            raise ProviderError(
+                                "content_filtered", "The model declined this request.", 400
+                            )
+        except ProviderError:
+            raise
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise transport_error(exc, provider="gemini", emitted=emitted) from exc
         if not emitted:
             raise ProviderError(
                 "empty_response",
@@ -129,18 +122,40 @@ class GeminiProvider(ChatProvider):
         turn = ChatTurn(role="user", content=prompt, images=[image])
         return await self.generate_response([turn], model)
 
-    async def health_check(self) -> bool:
+    async def model_ids(self) -> set[str] | None:
+        """List model ids from the metadata endpoint. No generation happens."""
         if not self.configured:
-            return False
+            return None
         try:
             client = await self._get_client()
             response = await client.get(
-                f"{BASE_URL}/models", headers={"x-goog-api-key": self.settings.gemini_api_key}
+                f"{BASE_URL}/models",
+                headers={"x-goog-api-key": self.settings.gemini_api_key},
+                timeout=10.0,
             )
-            return response.status_code == 200
         except httpx.HTTPError:
-            return False
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        models = payload.get("models")
+        if not isinstance(models, list):
+            return None
+        ids: set[str] = set()
+        for entry in models:
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str):
+                ids.add(entry["name"].removeprefix("models/"))
+        return ids
+
+    async def health_check(self) -> bool:
+        return await self.model_ids() is not None
 
     async def aclose(self) -> None:
         if self._owned_client is not None:
             await self._owned_client.aclose()
+            self._owned_client = None

@@ -11,6 +11,7 @@ import { brand } from '@/lib/brand';
 import { useAuth } from '@/hooks/useAuth';
 import { useSettings, type QualityChoice } from '@/hooks/useSettings';
 import { api } from '@/lib/api';
+import { LOCAL_MODEL_INFO } from '@/lib/local-inference/model-config';
 import type { ModelInfo, ProviderStatus, PublicConfig } from '@/lib/types';
 
 const Ball = dynamic(() => import('@/components/ai/CrystalizedBall'), {
@@ -358,7 +359,12 @@ export function SettingsPanel() {
           <div className="settings-row">
             <div>
               <p className="label m-0">Model list</p>
-              <p>{models.map((model) => `${model.label} (${model.provider}${model.vision ? ', vision' : ''})`).join(' · ') || 'No model is enabled.'}</p>
+              <p>
+                {[...models, LOCAL_MODEL_INFO]
+                  .filter((model, index, list) => list.findIndex((item) => item.id === model.id) === index)
+                  .map((model) => `${model.label} (${model.provider}${model.vision ? ', vision' : ''})`)
+                  .join(' · ')}
+              </p>
             </div>
           </div>
           <div className="settings-row">
@@ -378,7 +384,10 @@ export function SettingsPanel() {
           <div className="settings-row">
             <div>
               <p className="label m-0">Image generation</p>
-              <p>Cloudflare Workers AI · FLUX.2 Klein 4B</p>
+              <p>
+                Cloudflare Workers AI ·{' '}
+                {config ? config.image_model_label || config.image_model : 'checking…'}
+              </p>
             </div>
             <span className="text-xs text-[var(--muted)]">
               {config ? (config.image_generation_enabled ? 'Configured' : 'Not configured') : 'Checking…'}

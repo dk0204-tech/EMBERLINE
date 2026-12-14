@@ -99,35 +99,36 @@ class DiscoveryResult:
     errors: dict[str, str] = field(default_factory=dict)
 
 
-def parse_allowed_models(raw: str) -> list[tuple[str, str | None]]:
-    """Parse ``org/model`` or ``org/model@provider`` entries, in order."""
+def parse_allowed_models(raw: str) -> tuple[list[tuple[str, str | None]], dict[str, str]]:
+    """Parse each allowlist entry independently.
+
+    Returns the valid ``(model_id, provider_hint)`` pairs plus a sanitised map
+    of rejected entries. One bad entry never removes the other entries. The
+    first entry for a model wins, so an explicit provider pin is preserved and
+    repeated entries are ignored.
+    """
     entries: list[tuple[str, str | None]] = []
+    errors: dict[str, str] = {}
     seen: set[str] = set()
     for item in raw.split(","):
         entry = item.strip()
         if not entry:
             continue
+        key = entry[:120]
         model_id, _, provider = entry.partition("@")
         model_id = model_id.strip()
         provider = provider.strip() or None
         if not MODEL_ID_PATTERN.match(model_id):
-            raise ProviderError(
-                "hf_invalid_model_id",
-                f"HF_HOSTED_ALLOWED_MODELS contains an invalid model id: '{entry[:120]}'. "
-                "Use org/model or org/model@provider.",
-                500,
-            )
+            errors[key] = "hf_invalid_model_id"
+            continue
         if provider is not None and not PROVIDER_ID_PATTERN.match(provider):
-            raise ProviderError(
-                "hf_invalid_provider_id",
-                f"HF_HOSTED_ALLOWED_MODELS contains an invalid provider for '{model_id}'.",
-                500,
-            )
+            errors[key] = "hf_invalid_provider_id"
+            continue
         if model_id in seen:
             continue
         seen.add(model_id)
         entries.append((model_id, provider))
-    return entries
+    return entries, errors
 
 
 def _licence(payload: dict[str, object]) -> str:
@@ -284,6 +285,22 @@ def _is_credit_error(text: str) -> bool:
     return any(marker in text for marker in CREDIT_MARKERS)
 
 
+OUTAGE_CODES = frozenset(
+    {"hf_timeout", "hub_unreachable", "provider_rate_limited", "provider_auth_failed"}
+)
+
+
+def _outage_code(result: object) -> str | None:
+    """Return a code when a discovery result is a Hub outage, not a bad model."""
+    if isinstance(result, HostedModel) or not isinstance(result, str):
+        return None
+    if result in OUTAGE_CODES:
+        return result
+    if result.startswith("hub_error_5"):
+        return result
+    return None
+
+
 def _raise_for_status(status: int, body: str) -> None:
     """Map an upstream HTTP failure to a stable Emberline error."""
     text = _error_text(body)
@@ -346,6 +363,7 @@ class HostedModelCatalog:
         self._models: dict[str, HostedModel] = {}
         self._errors: dict[str, str] = {}
         self._checked_at = 0.0
+        self._last_error: str | None = None
 
     def models(self) -> list[HostedModel]:
         return list(self._models.values())
@@ -361,6 +379,9 @@ class HostedModelCatalog:
             return None
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._checked_at))
 
+    def last_error(self) -> str | None:
+        return self._last_error
+
     def stale(self, ttl: float) -> bool:
         return not self._checked_at or (time.monotonic() - self._checked_at) > max(30.0, ttl)
 
@@ -368,6 +389,17 @@ class HostedModelCatalog:
         self._models = {model.public_id: model for model in models}
         self._errors = dict(errors)
         self._checked_at = time.monotonic()
+        self._last_error = None
+
+    def mark_failure(self, code: str, errors: dict[str, str] | None = None) -> None:
+        """Record an outage without discarding a previously valid catalogue.
+
+        The last successful ``checked_at`` stays unchanged, so the next read
+        still sees a stale catalogue and can retry later.
+        """
+        self._last_error = code
+        if errors:
+            self._errors = dict(errors)
 
 
 class HuggingFaceProvider(ChatProvider):
@@ -617,15 +649,13 @@ class HuggingFaceProvider(ChatProvider):
             return DiscoveryResult()
 
         async with self._discovery_lock:
-            try:
-                entries = parse_allowed_models(self.settings.hf_hosted_allowed_models)
-            except ProviderError as exc:
-                self.catalog.replace([], {"configuration": exc.code})
-                return DiscoveryResult(errors={"configuration": exc.code})
+            entries, entry_errors = parse_allowed_models(
+                self.settings.hf_hosted_allowed_models
+            )
 
             if not entries:
-                self.catalog.replace([], {})
-                return DiscoveryResult()
+                self.catalog.replace([], entry_errors)
+                return DiscoveryResult(errors=entry_errors)
 
             client = await self._get_client()
             results = await asyncio.gather(
@@ -633,12 +663,21 @@ class HuggingFaceProvider(ChatProvider):
             )
 
         models: list[HostedModel] = []
-        errors: dict[str, str] = {}
+        errors: dict[str, str] = dict(entry_errors)
         for model_id, result in zip((entry[0] for entry in entries), results, strict=True):
             if isinstance(result, HostedModel):
                 models.append(result)
             else:
                 errors[model_id] = result
+
+        outage = next(
+            (code for code in (_outage_code(result) for result in results) if code), None
+        )
+        if not models and outage and self.catalog.models():
+            # Hub outage or timeout: keep the last good catalogue in place.
+            self.catalog.mark_failure(outage, errors)
+            return DiscoveryResult(models=self.catalog.models(), errors=errors)
+
         self.catalog.replace(models, errors)
         return DiscoveryResult(models=models, errors=errors)
 

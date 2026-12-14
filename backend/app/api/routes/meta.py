@@ -11,6 +11,11 @@ from app.storage.supabase import SupabaseStorage
 
 router = APIRouter(tags=["meta"])
 
+# Public display labels for image models. Never includes credentials.
+IMAGE_MODEL_LABELS = {
+    "@cf/black-forest-labs/flux-2-klein-4b": "FLUX.2 Klein 4B",
+}
+
 
 @router.get("/api/v1/config/public")
 async def public_config() -> dict[str, object]:
@@ -25,6 +30,10 @@ async def public_config() -> dict[str, object]:
         "image_generation_enabled": bool(
             settings.cloudflare_account_id and settings.cloudflare_api_token
         ),
+        "image_model": settings.cloudflare_image_model,
+        "image_model_label": IMAGE_MODEL_LABELS.get(
+            settings.cloudflare_image_model, settings.cloudflare_image_model
+        ),
         "ocr_enabled": shutil.which("tesseract") is not None,
         "max_upload_mb": settings.max_upload_mb,
         "max_pdf_pages": settings.max_pdf_pages,
@@ -33,8 +42,16 @@ async def public_config() -> dict[str, object]:
 
 
 @router.get("/api/v1/models")
-async def models(model_router: ModelRouter = Depends(get_router)) -> dict[str, object]:
-    await model_router.ensure_huggingface_catalog()
+async def models(
+    refresh: bool = False,
+    model_router: ModelRouter = Depends(get_router),
+) -> dict[str, object]:
+    """Return the cached catalogue at once. Stale data refreshes in the background.
+
+    ``?refresh=true`` is the explicit operator request and waits for Hugging
+    Face discovery.
+    """
+    await model_router.ensure_huggingface_catalog(refresh=refresh)
     return model_router.catalog_public()
 
 

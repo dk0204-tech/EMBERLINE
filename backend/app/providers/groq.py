@@ -9,6 +9,7 @@ import httpx
 from app.core.config import Settings
 from app.core.errors import ProviderError
 from app.providers.base import ChatProvider, ChatTurn, ImageInput
+from app.providers.transport import status_error, transport_error
 
 BASE_URL = "https://api.groq.com/openai/v1"
 
@@ -72,45 +73,46 @@ class GroqProvider(ChatProvider):
             "max_tokens": 8192,
         }
         headers = {"Authorization": f"Bearer {self.settings.groq_api_key}"}
-        async with client.stream(
-            "POST", f"{BASE_URL}/chat/completions", json=body, headers=headers
-        ) as response:
-            if response.status_code != 200:
-                await response.aread()
-                if response.status_code == 429:
-                    raise ProviderError(
-                        "provider_rate_limited", "The Groq rate limit is reached.", 429
-                    )
-                if response.status_code in (401, 403):
-                    raise ProviderError(
-                        "provider_auth_failed", "The Groq API key was rejected.", 502
-                    )
-                logger.warning("groq_error status=%s", response.status_code)
-                raise ProviderError(
-                    "provider_error", f"The Groq request failed ({response.status_code}).", 502
-                )
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if not payload or payload == "[DONE]":
-                    continue
-                try:
-                    event = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                for choice in event.get("choices", []):
-                    delta = choice.get("delta", {}).get("content")
-                    if delta:
-                        yield delta
+        emitted = False
+        try:
+            async with client.stream(
+                "POST", f"{BASE_URL}/chat/completions", json=body, headers=headers
+            ) as response:
+                if response.status_code != 200:
+                    await response.aread()
+                    raise status_error(response.status_code, provider="groq")
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if not payload or payload == "[DONE]":
+                        continue
+                    try:
+                        event = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    for choice in event.get("choices", []):
+                        delta = choice.get("delta", {}).get("content")
+                        if delta:
+                            emitted = True
+                            yield delta
+        except ProviderError:
+            raise
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise transport_error(exc, provider="groq", emitted=emitted) from exc
+        if not emitted:
+            raise ProviderError(
+                "empty_response", "Groq returned no text. The request may have been filtered.", 502
+            )
 
     async def analyze_image(self, image: ImageInput, prompt: str, model: str) -> str:
         turn = ChatTurn(role="user", content=prompt, images=[image])
         return await self.generate_response([turn], model)
 
-    async def health_check(self) -> bool:
+    async def model_ids(self) -> set[str] | None:
+        """List model ids from the metadata endpoint. No generation happens."""
         if not self.configured:
-            return False
+            return None
         try:
             client = await self._client_or_new()
             response = await client.get(
@@ -118,9 +120,27 @@ class GroqProvider(ChatProvider):
                 headers={"Authorization": f"Bearer {self.settings.groq_api_key}"},
                 timeout=10.0,
             )
-            return response.status_code == 200
         except httpx.HTTPError:
-            return False
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            payload = response.json()
+        except ValueError:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        models = payload.get("data")
+        if not isinstance(models, list):
+            return None
+        return {
+            entry["id"]
+            for entry in models
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+        }
+
+    async def health_check(self) -> bool:
+        return await self.model_ids() is not None
 
     async def aclose(self) -> None:
         if self._owned_client is not None:

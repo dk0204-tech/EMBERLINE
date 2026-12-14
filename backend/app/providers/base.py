@@ -111,6 +111,14 @@ class ChatProvider(ABC):
     async def health_check(self) -> bool:
         raise NotImplementedError
 
+    async def model_ids(self) -> set[str] | None:
+        """Return upstream model ids from a metadata endpoint, or ``None``.
+
+        Used to verify configured model ids without any generation request.
+        ``None`` means the check could not run, not that models are missing.
+        """
+        return None
+
     async def model_capabilities(self, model: str) -> ModelCapabilities:
         """Return capabilities for a remote model id. Adapters may override."""
         return ModelCapabilities()

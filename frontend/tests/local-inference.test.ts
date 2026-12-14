@@ -4,8 +4,11 @@ import { createLocalEngine, type LocalRunner, type LocalRunnerConfig } from '@/l
 import {
   LOCAL_MODEL_DTYPES,
   LOCAL_MODEL_ID,
+  LOCAL_MODEL_INFO,
+  LOCAL_MODEL_PROVIDER,
   buildLocalMessages,
   isLocalModelId,
+  restoreModelId,
 } from '@/lib/local-inference/model-config';
 import {
   LocalModelClient,
@@ -428,6 +431,21 @@ describe('local model client', () => {
     worker?.emit({ type: 'ready', device: 'webgpu', cached: true });
     worker?.emit({ type: 'done', requestId, text: 'answer' });
     await expect(promise).resolves.toMatchObject({ text: 'answer', cancelled: false, device: 'webgpu' });
+  });
+});
+
+describe('local model metadata', () => {
+  it('uses one provider id everywhere', () => {
+    expect(LOCAL_MODEL_PROVIDER).toBe('browser-local');
+    expect(LOCAL_MODEL_INFO.provider).toBe(LOCAL_MODEL_PROVIDER);
+  });
+
+  it('restores a conversation model only when the list offers it', () => {
+    const models = [{ id: LOCAL_MODEL_ID }, { id: 'gemini-3.8-flash' }];
+    expect(restoreModelId('gemini-3.8-flash', models)).toBe('gemini-3.8-flash');
+    expect(restoreModelId('retired-model', models)).toBeNull();
+    expect(restoreModelId(null, models)).toBeNull();
+    expect(restoreModelId(undefined, models)).toBeNull();
   });
 });
 

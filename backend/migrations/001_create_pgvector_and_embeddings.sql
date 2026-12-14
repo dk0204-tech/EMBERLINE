@@ -27,7 +27,7 @@
 
 
 -- 2. Embeddings table: one row per chunk per configured embedding model.
--- ``dimensions`` records the ACTUAL returned vector length; application code
+-- ``dimensions`` records the ACTUAL returned vector length. Application code
 -- rejects rows whose dimension differs from the active configured dimension
 -- and never compares vectors from different model/revision spaces.
 

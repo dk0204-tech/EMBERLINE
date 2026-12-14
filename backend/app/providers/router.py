@@ -145,6 +145,10 @@ class ModelRouter:
         self._verification_lock = asyncio.Lock()
         # At most one background catalogue refresh runs at a time.
         self._discovery_task: asyncio.Task[None] | None = None
+        # Forced refreshes are single-flight and rate limited by the caller.
+        self._forced_refresh_lock = asyncio.Lock()
+        self._forced_health_lock = asyncio.Lock()
+        self._last_forced_refresh = 0.0
 
     def provider(self, name: str) -> ChatProvider:
         if name not in self.providers:
@@ -202,13 +206,25 @@ class ModelRouter:
             provider_name = str(payload["provider"])
             provider_available = self._provider_available(provider_name)
             verification = self._verification_status(provider_name, info.id, remote_id)
+            execution_status, unavailable_reason = self._execution_state(
+                provider_available, verification
+            )
             payload["provider_available"] = provider_available
             payload["model_verified"] = verification == "verified"
             payload["verification_status"] = verification
-            payload["execution_status"] = (
-                "unavailable"
-                if provider_available is False or verification == "unavailable"
-                else "available"
+            payload["execution_status"] = execution_status
+            payload["unavailable_reason"] = unavailable_reason
+            # Separate levels. Metadata never proves that inference works.
+            payload["connectivity_verified"] = provider_available
+            payload["model_id_verified"] = (
+                verification == "verified" if provider_name != "huggingface" else False
+            )
+            payload["hosted_mapping_validated"] = (
+                verification == "verified" if provider_name == "huggingface" else None
+            )
+            payload["inference_verified"] = False
+            payload["verification_level"] = self._verification_level(
+                provider_name, verification, provider_available
             )
             if provider_name == "huggingface":
                 hosted = self.hf_catalog.get(info.id)
@@ -218,6 +234,31 @@ class ModelRouter:
                     payload["licence"] = hosted.licence
             result.append(payload)
         return result
+
+    @staticmethod
+    def _execution_state(
+        provider_available: bool | None, verification: str
+    ) -> tuple[str, str | None]:
+        """Return execution_status and the reason when it is not available.
+
+        A configured model is never called available until metadata verified
+        its id. It stays selectable in every state except a known failure.
+        """
+        if provider_available is False:
+            return "unavailable", "provider_unavailable"
+        if verification == "unavailable":
+            return "unavailable", "model_id_missing"
+        if verification == "verified":
+            return "available", None
+        return "configured_unverified", None
+
+    @staticmethod
+    def _verification_level(
+        provider: str, verification: str, provider_available: bool | None
+    ) -> str:
+        if verification != "verified":
+            return "connectivity" if provider_available is True else "none"
+        return "hosted_mapping" if provider == "huggingface" else "model_id"
 
     def _preferred(self) -> list[dict[str, object]]:
         """Default order: Gemini, xAI, Groq, Hugging Face. Only configured models."""
@@ -336,7 +377,7 @@ class ModelRouter:
         if not isinstance(provider, HuggingFaceProvider) or not provider.configured:
             return
         if refresh:
-            await self._refresh_huggingface_catalog()
+            await self.force_huggingface_refresh()
             return
         if not self.hf_catalog.stale(float(self.settings.provider_health_ttl_seconds)):
             return
@@ -344,13 +385,45 @@ class ModelRouter:
             return
         self._discovery_task = asyncio.ensure_future(self._background_refresh())
 
+    async def force_huggingface_refresh(self) -> None:
+        """Run one explicit refresh. Never runs concurrently with another.
+
+        The caller applies the strict per-identity rate limit. A cooldown also
+        stops a second outbound refresh in a tight loop.
+        """
+        provider = self.providers.get("huggingface")
+        if not isinstance(provider, HuggingFaceProvider) or not provider.configured:
+            return
+        interval = max(0.0, float(self.settings.refresh_min_interval_seconds))
+        if interval and self._last_forced_refresh:
+            remaining = interval - (time.monotonic() - self._last_forced_refresh)
+            if remaining > 0:
+                raise AppError(
+                    "refresh_too_soon",
+                    f"A forced refresh ran recently. Try again in {int(remaining) + 1} seconds.",
+                    429,
+                )
+        if self._forced_refresh_lock.locked():
+            raise AppError(
+                "refresh_in_progress", "A forced refresh is already running.", 409
+            )
+        await self._forced_refresh_lock.acquire()
+        try:
+            await self._refresh_huggingface_catalog()
+            self._last_forced_refresh = time.monotonic()
+        finally:
+            self._forced_refresh_lock.release()
+
     async def _background_refresh(self) -> None:
         try:
             await self._refresh_huggingface_catalog()
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - listing must never break
-            logger.exception("huggingface_background_refresh_failed")
+        except Exception as exc:  # noqa: BLE001 - listing must never break
+            # Log the class only: an upstream message can contain request details.
+            logger.warning(
+                "huggingface_background_refresh_failed error=%s", type(exc).__name__
+            )
 
     async def _refresh_huggingface_catalog(self) -> None:
         provider = self.providers.get("huggingface")
@@ -363,9 +436,10 @@ class ModelRouter:
             logger.warning("huggingface_discovery_timeout")
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - discovery must not break startup or listing
+        except Exception as exc:  # noqa: BLE001 - discovery must not break startup or listing
             self.hf_catalog.mark_failure("hf_discovery_failed")
-            logger.exception("huggingface_discovery_failed")
+            # No exception text: it can echo upstream request details.
+            logger.warning("huggingface_discovery_failed error=%s", type(exc).__name__)
 
     async def wait_for_catalog_refresh(self) -> None:
         """Wait for the running background refresh, if there is one."""
@@ -410,7 +484,19 @@ class ModelRouter:
         ttl = max(30, self.settings.provider_health_ttl_seconds)
         if not refresh and self._health and now - self._health_checked < ttl:
             return dict(self._health)
+        if refresh:
+            if self._forced_health_lock.locked():
+                raise AppError(
+                    "refresh_in_progress", "A forced refresh is already running.", 409
+                )
+            await self._forced_health_lock.acquire()
+        try:
+            return await self._health_pass(now)
+        finally:
+            if refresh:
+                self._forced_health_lock.release()
 
+    async def _health_pass(self, now: float) -> dict[str, object]:
         async def check(name: str, provider: ChatProvider, configured: bool) -> tuple[str, dict[str, object]]:
             models = [
                 model
@@ -462,9 +548,12 @@ class ModelRouter:
                         "vision": model["vision"],
                         "model_verified": model["model_verified"],
                         "verification_status": model["verification_status"],
+                        "execution_status": model["execution_status"],
+                        "inference_verified": False,
                     }
                     for model in models
                 ],
+                "inference_verified": False,
                 "last_checked": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
 

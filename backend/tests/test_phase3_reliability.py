@@ -208,7 +208,7 @@ async def test_failed_metadata_check_is_unverified_not_unavailable(monkeypatch) 
     )
     assert gemini["model_verified"] is False
     assert gemini["verification_status"] == "unverified"
-    assert gemini["execution_status"] == "available"
+    assert gemini["execution_status"] == "configured_unverified"
 
 
 async def test_unchecked_model_is_not_claimed_unavailable(monkeypatch) -> None:
@@ -218,7 +218,7 @@ async def test_unchecked_model_is_not_claimed_unavailable(monkeypatch) -> None:
     )
     assert groq["model_verified"] is False
     assert groq["verification_status"] == "unverified"
-    assert groq["execution_status"] == "available"
+    assert groq["execution_status"] == "configured_unverified"
 
 
 async def test_provider_model_list_uses_no_generation(monkeypatch) -> None:

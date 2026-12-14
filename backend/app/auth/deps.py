@@ -79,5 +79,27 @@ async def user_required(request: Request) -> AuthUser:
     return user
 
 
+async def user_if_present(request: Request) -> AuthUser | None:
+    """Best-effort identity for a public endpoint. Never raises.
+
+    A missing, malformed or invalid token is treated as an anonymous caller,
+    so a public read keeps working when guest mode is disabled or a session
+    expired. The caller uses the identity only for rate-limit bucketing.
+    """
+    header = request.headers.get("authorization", "")
+    if not header.lower().startswith("bearer "):
+        return None
+    token = header.split(" ", 1)[1].strip()
+    if not token:
+        return None
+    settings = get_settings()
+    if not settings.supabase_configured:
+        return None
+    try:
+        return await _verify_with_supabase(token)
+    except Exception:  # noqa: BLE001 - a public read must not fail on identity
+        return None
+
+
 def clear_auth_cache() -> None:
     _cache.clear()

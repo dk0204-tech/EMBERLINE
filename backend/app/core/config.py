@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     allow_guest: bool = True
     allow_provider_fallback: bool = False
     provider_health_ttl_seconds: int = 300
+    # Forced catalogue/health refresh: strict per-identity limit and a cooldown
+    # so an explicit refresh cannot be repeated in a tight loop.
+    refresh_rate_limit_per_minute: int = 2
+    refresh_min_interval_seconds: float = 30.0
     guest_rate_limit_per_minute: int = 20
     user_rate_limit_per_minute: int = 60
     image_rate_limit_per_minute: int = 8

@@ -5,7 +5,9 @@ import shutil
 from fastapi import APIRouter, Depends, Request
 
 from app.api.deps import get_router, get_storage
+from app.auth.deps import AuthUser, user_if_present
 from app.core.config import get_settings
+from app.core.rate_limit import enforce_rate
 from app.providers.router import ModelRouter
 from app.storage.supabase import SupabaseStorage
 
@@ -43,14 +45,20 @@ async def public_config() -> dict[str, object]:
 
 @router.get("/api/v1/models")
 async def models(
+    request: Request,
     refresh: bool = False,
+    user: AuthUser | None = Depends(user_if_present),
     model_router: ModelRouter = Depends(get_router),
 ) -> dict[str, object]:
     """Return the cached catalogue at once. Stale data refreshes in the background.
 
-    ``?refresh=true`` is the explicit operator request and waits for Hugging
-    Face discovery.
+    Ordinary listing is public and never waits. ``?refresh=true`` asks for an
+    immediate refresh and is strictly rate limited per identity. No operator
+    role exists in this application, so a token is used only for identity
+    when it is present and valid.
     """
+    if refresh:
+        await enforce_rate(request, user.id if user else None, "refresh")
     await model_router.ensure_huggingface_catalog(refresh=refresh)
     return model_router.catalog_public()
 
@@ -59,8 +67,11 @@ async def models(
 async def provider_health(
     request: Request,
     refresh: bool = False,
+    user: AuthUser | None = Depends(user_if_present),
     model_router: ModelRouter = Depends(get_router),
 ) -> dict[str, object]:
+    if refresh:
+        await enforce_rate(request, user.id if user else None, "refresh")
     await model_router.ensure_huggingface_catalog(refresh=refresh)
     return {
         "providers": await model_router.health(refresh=refresh),

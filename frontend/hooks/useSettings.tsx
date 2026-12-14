@@ -8,12 +8,34 @@ import { SETTINGS_KEY } from '@/lib/guest-store';
 export type QualityChoice = 'auto' | 'high' | 'balanced' | 'low';
 export type ThemeMode = 'dark' | 'light';
 
+export type OrchestrationExecutionPreference =
+  | 'balanced'
+  | 'local-only'
+  | 'hosted'
+  | 'privacy-first';
+export type OrchestrationCostPreference =
+  | 'lowest'
+  | 'fastest'
+  | 'local-only'
+  | 'hosted preferred'
+  | 'balanced'
+  | 'manual';
+
 export interface AppSettings {
   preset: BallPreset;
   quality: QualityChoice;
   reducedMotion: boolean;
   theme: ThemeMode;
   allowFallback: boolean;
+  /** Phase 7 orchestration. Recommendation-only on by default. */
+  orchestrationRecommendationOnly: boolean;
+  /** Opt-in only. Defaults off; enabling never switches local → hosted. */
+  orchestrationAutomaticSelection: boolean;
+  orchestrationExecutionPreference: OrchestrationExecutionPreference;
+  orchestrationCostPreference: OrchestrationCostPreference;
+  orchestrationDefaultTask: string; // TaskId, kept stringly to avoid a lib cycle in this hook
+  /** Manual selection always wins when true (the default). */
+  orchestrationManualOverride: boolean;
 }
 
 const DEFAULTS: AppSettings = {
@@ -22,6 +44,12 @@ const DEFAULTS: AppSettings = {
   reducedMotion: false,
   theme: 'dark',
   allowFallback: true,
+  orchestrationRecommendationOnly: true,
+  orchestrationAutomaticSelection: false,
+  orchestrationExecutionPreference: 'balanced',
+  orchestrationCostPreference: 'balanced',
+  orchestrationDefaultTask: 'general',
+  orchestrationManualOverride: true,
 };
 
 interface SettingsContextValue {

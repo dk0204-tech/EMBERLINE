@@ -1809,6 +1809,234 @@ select {
   }
 }
 
+/********** Model Intelligence panel (Phase 7) **********/
+
+.model-intel {
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--hairline-soft);
+  border-radius: 12px;
+  background: var(--surface);
+  backdrop-filter: blur(8px);
+}
+
+.model-intel-head {
+  display: flex;
+  align-items: center;
+}
+
+.model-intel-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.68rem;
+  color: var(--muted);
+  text-align: left;
+}
+
+.model-intel-toggle svg {
+  flex: none;
+  transition: transform 180ms ease;
+}
+
+.model-intel-toggle svg[data-open='true'] {
+  transform: rotate(180deg);
+}
+
+.model-intel-title {
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.model-intel-summary {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.model-intel-body {
+  padding: 0 0.7rem 0.7rem;
+  border-top: 1px solid var(--hairline-soft);
+}
+
+.model-intel-tasks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+}
+
+.model-intel-task-desc {
+  margin-top: 0.4rem;
+  font-size: 0.66rem;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+.model-intel-card {
+  margin-top: 0.6rem;
+  border: 1px solid var(--hairline-soft);
+  border-radius: 10px;
+  padding: 0.65rem 0.75rem;
+  background: rgba(246, 236, 226, 0.02);
+}
+
+.model-intel-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.model-intel-name {
+  overflow: hidden;
+  font-size: 0.82rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cream);
+}
+
+.model-intel-sub {
+  margin-top: 0.15rem;
+  font-size: 0.66rem;
+  line-height: 1.5;
+  color: var(--faint);
+}
+
+.model-intel-score {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.6rem;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid rgba(241, 185, 138, 0.4);
+  border-radius: 999px;
+  background: rgba(241, 185, 138, 0.12);
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--apricot);
+}
+
+.model-intel-why {
+  margin-top: 0.5rem;
+  font-size: 0.72rem;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.model-intel-limits {
+  margin-top: 0.45rem;
+  padding-left: 1.05rem;
+  list-style: disc;
+  font-size: 0.68rem;
+  line-height: 1.55;
+  color: var(--faint);
+}
+
+.model-intel-confidence {
+  margin-top: 0.5rem;
+  font-size: 0.64rem;
+  line-height: 1.55;
+  color: var(--faint);
+}
+
+.model-intel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+
+.model-intel-current {
+  font-size: 0.66rem;
+  color: var(--apricot);
+}
+
+.model-intel-alts {
+  margin-top: 0.7rem;
+}
+
+.model-intel-alts-title {
+  font-size: 0.6rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.model-intel-alt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.model-intel-alt:last-child {
+  border-bottom: 0;
+}
+
+.model-intel-alt-name {
+  overflow: hidden;
+  font-size: 0.76rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.model-intel-alt-sub {
+  margin-top: 0.1rem;
+  font-size: 0.64rem;
+  color: var(--faint);
+}
+
+.model-intel-alt-note {
+  margin-top: 0.2rem;
+  font-size: 0.64rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.model-intel-excluded {
+  margin-top: 0.7rem;
+  font-size: 0.66rem;
+  color: var(--faint);
+}
+
+.model-intel-excluded summary {
+  cursor: pointer;
+}
+
+.model-intel-excluded ul {
+  margin-top: 0.35rem;
+  padding-left: 1.05rem;
+  list-style: disc;
+  line-height: 1.55;
+}
+
+.model-intel-note {
+  margin-top: 0.6rem;
+  font-size: 0.64rem;
+  line-height: 1.55;
+  color: var(--faint);
+}
+
+/* Remove the panel's extra bottom margin when it sits inside a narrower column on small screens */
+@media (max-width: 620px) {
+  .model-intel { margin-bottom: 0.4rem; }
+}
+
 /* ---------- Model Hub ---------- */
 
 .hub-page {

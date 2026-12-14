@@ -6,6 +6,7 @@ import { Download, FileText, Image as ImageIcon, Menu, Plus } from 'lucide-react
 import { Sidebar } from './Sidebar';
 import { ChatMessage } from './ChatMessage';
 import { Composer } from './Composer';
+import { ModelIntelligencePanel } from './ModelIntelligence';
 import { EmptyState } from './EmptyState';
 import { DocumentPanel } from './DocumentPanel';
 import { Dialog, ConfirmDialog } from '@/components/shared/Dialog';
@@ -46,6 +47,19 @@ import type {
   ModelInfo,
   PublicConfig,
 } from '@/lib/types';
+import {
+  DEFAULT_TASK,
+  latestThroughput,
+  loadBenchmarks,
+  mayAutoSelect,
+  recommendModels,
+  suggestTask,
+  taskOption,
+  type CostPreference,
+  type ExecutionPreference,
+  type TaskId,
+} from '@/lib/orchestration';
+import { detectDeviceCapabilities, type DeviceCapabilities } from '@/lib/local-inference/device';
 
 function mapRemoteMessages(
   messages: {
@@ -106,6 +120,15 @@ export function ChatWorkspace() {
   const [exportOpen, setExportOpen] = useState(false);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [localInstalls, setLocalInstalls] = useState<LocalInstall[]>([]);
+  const [orchestrationTask, setOrchestrationTask] = useState<TaskId>(() =>
+    taskOption(settings.orchestrationDefaultTask).id,
+  );
+  const [orchestrationTouched, setOrchestrationTouched] = useState(false);
+  const [deviceCapabilities, setDeviceCapabilities] = useState<DeviceCapabilities | null>(null);
+  const [autoNotice, setAutoNotice] = useState<string | null>(null);
+  const orchestrationTaskRef = useRef<TaskId>(DEFAULT_TASK);
+  const manualModelRef = useRef<string | null>(null);
+  const [userManuallyChoseModel, setUserManuallyChoseModel] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const guestRef = useRef<GuestConversation[]>([]);
 
@@ -133,6 +156,77 @@ export function ChatWorkspace() {
     // downloaded weights stay in the browser cache for the next use.
     disposeLocalModelClient();
   }, [model]);
+
+  useEffect(() => {
+    orchestrationTaskRef.current = orchestrationTask;
+  }, [orchestrationTask]);
+
+  // Manual selection wins: the Composer select is the manual control. Once
+  // the user picks a model by hand, guarded auto-selection steps aside.
+  useEffect(() => {
+    manualModelRef.current = null;
+  }, [activeId]);
+
+  useEffect(() => {
+    let active = true;
+    detectDeviceCapabilities()
+      .then((capabilities) => {
+        if (active) setDeviceCapabilities(capabilities);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const recommendation = useMemo(() => {
+    try {
+      return recommendModels(modelOptions, {
+        task: orchestrationTask,
+        executionPreference: settings.orchestrationExecutionPreference as ExecutionPreference,
+        costPreference: settings.orchestrationCostPreference as CostPreference,
+        automaticSelection: settings.orchestrationAutomaticSelection && !settings.orchestrationRecommendationOnly,
+        currentModelId: model,
+        installs: localInstalls,
+        device: deviceCapabilities,
+        loadedLocalId: localMode && model ? model : null,
+        benchmarks: latestThroughput(loadBenchmarks()),
+      });
+    } catch {
+      // Orchestration failure must never break manual selection.
+      return null;
+    }
+  }, [
+    modelOptions,
+    orchestrationTask,
+    settings.orchestrationExecutionPreference,
+    settings.orchestrationCostPreference,
+    settings.orchestrationAutomaticSelection,
+    settings.orchestrationRecommendationOnly,
+    model,
+    localInstalls,
+    deviceCapabilities,
+    localMode,
+  ]);
+
+  const changeModelManually = useCallback(
+    (id: string) => {
+      manualModelRef.current = id;
+      setUserManuallyChoseModel(true);
+      setModel(id);
+      setLocalNotice(null);
+      setAutoNotice(null);
+      if (isLocalModelId(id)) {
+        setDocuments([]);
+        if (id !== LOCAL_MODEL_ID) {
+          const next = touchInstall(loadInstalls(), id, null);
+          saveInstalls(next);
+          setLocalInstalls(next);
+        }
+      }
+    },
+    [],
+  );
 
   const refreshGuest = useCallback((next: GuestConversation[]) => {
     guestRef.current = next;
@@ -244,6 +338,72 @@ export function ChatWorkspace() {
     allowFallback: settings.allowFallback,
     onExchange: handleExchange,
   });
+
+  const handleSend = useCallback(
+    (text: string, images?: { mime: string; data: string; url?: string; path?: string }[]) => {
+      // Optional keyword suggestion (transparent heuristic) — never overrides
+      // an explicit task the user already picked in the panel.
+      if (!orchestrationTouched) {
+        const suggested = images?.length ? 'vision' : suggestTask(text);
+        if (suggested) {
+          orchestrationTaskRef.current = suggested as TaskId;
+          setOrchestrationTask(suggested as TaskId);
+        }
+      }
+      // Guarded pre-send auto-selection (opt-in only). Never mid-stream,
+      // never local -> hosted, never unlabelled.
+      if (settings.orchestrationAutomaticSelection && !settings.orchestrationRecommendationOnly) {
+        try {
+          const next = recommendModels(modelOptions, {
+            task: images?.length ? 'vision' : orchestrationTaskRef.current,
+            executionPreference: settings.orchestrationExecutionPreference as ExecutionPreference,
+            costPreference: settings.orchestrationCostPreference as CostPreference,
+            automaticSelection: true,
+            currentModelId: model,
+            installs: localInstalls,
+            device: deviceCapabilities,
+            loadedLocalId: localMode && model ? model : null,
+            benchmarks: latestThroughput(loadBenchmarks()),
+          });
+          const recommendedId = next.recommended?.profile.id ?? null;
+          if (
+            mayAutoSelect({
+              automaticSelection: true,
+              currentModelId: model,
+              recommendedId,
+              streaming: chat.streaming,
+              userManuallyChose: settings.orchestrationManualOverride && manualModelRef.current !== null,
+            }) &&
+            recommendedId
+          ) {
+            const label =
+              modelOptions.find((item) => item.id === recommendedId)?.label ?? recommendedId;
+            setModel(recommendedId);
+            if (isLocalModelId(recommendedId)) setDocuments([]);
+            setAutoNotice(`Automatic selection chose ${label} for this request. ${next.explanation}`);
+          }
+        } catch {
+          // Fall through with the manual model unchanged.
+        }
+      }
+      chat.send(text, images, documents.map((item) => item.id));
+    },
+    [
+      chat,
+      deviceCapabilities,
+      documents,
+      localInstalls,
+      localMode,
+      model,
+      modelOptions,
+      orchestrationTouched,
+      settings.orchestrationAutomaticSelection,
+      settings.orchestrationCostPreference,
+      settings.orchestrationExecutionPreference,
+      settings.orchestrationManualOverride,
+      settings.orchestrationRecommendationOnly,
+    ],
+  );
 
   const currentTitle = useMemo(() => {
     if (!activeId) return 'New conversation';
@@ -500,6 +660,14 @@ export function ChatWorkspace() {
             {chat.warning}
           </div>
         ) : null}
+        {autoNotice ? (
+          <div
+            className="border-b border-[var(--hairline-soft)] px-4 py-2 text-center text-[0.7rem] text-[var(--muted)]"
+            role="status"
+          >
+            {autoNotice}
+          </div>
+        ) : null}
         {localNotice ? (
           <div
             className="border-b border-[var(--hairline-soft)] px-4 py-2 text-center text-[0.7rem] text-[var(--muted)]"
@@ -553,8 +721,34 @@ export function ChatWorkspace() {
         ) : null}
 
         <div className="composer-wrap">
+          <div className="composer-inner">
+            <ModelIntelligencePanel
+              models={modelOptions}
+              recommendation={recommendation}
+              task={orchestrationTask}
+              onTaskChange={(task) => {
+                setOrchestrationTouched(true);
+                orchestrationTaskRef.current = task;
+                setOrchestrationTask(task);
+              }}
+              currentModelId={model}
+              onSelectModel={changeModelManually}
+              executionPreference={
+                settings.orchestrationExecutionPreference as ExecutionPreference
+              }
+              costPreference={settings.orchestrationCostPreference as CostPreference}
+              automaticSelection={
+                settings.orchestrationAutomaticSelection &&
+                !settings.orchestrationRecommendationOnly
+              }
+              manualOverride={settings.orchestrationManualOverride}
+              streaming={chat.streaming}
+              userManuallyChose={settings.orchestrationManualOverride && userManuallyChoseModel}
+              onApplyRecommendation={changeModelManually}
+            />
+          </div>
           <Composer
-            onSend={(text, images) => chat.send(text, images, documents.map((item) => item.id))}
+            onSend={handleSend}
             onStop={chat.stop}
             documents={documents}
             onRemoveDocument={(id) =>
@@ -563,18 +757,7 @@ export function ChatWorkspace() {
             streaming={chat.streaming}
             models={modelOptions}
             model={model}
-            onModelChange={(id) => {
-              setModel(id);
-              setLocalNotice(null);
-              if (isLocalModelId(id)) {
-                setDocuments([]);
-                if (id !== LOCAL_MODEL_ID) {
-                  const next = touchInstall(loadInstalls(), id, null);
-                  saveInstalls(next);
-                  setLocalInstalls(next);
-                }
-              }
-            }}
+            onModelChange={changeModelManually}
             onOpenDocuments={() => setDocumentOpen(true)}
             disabled={!model}
             localMode={localMode}

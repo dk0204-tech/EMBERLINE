@@ -10,6 +10,7 @@ import { BrandMark } from '@/components/shared/BrandMark';
 import { brand } from '@/lib/brand';
 import { useAuth } from '@/hooks/useAuth';
 import { useSettings, type QualityChoice } from '@/hooks/useSettings';
+import { TASK_OPTIONS, type TaskId } from '@/lib/orchestration';
 import { api } from '@/lib/api';
 import { LOCAL_MODEL_INFO } from '@/lib/local-inference/model-config';
 import type { ModelInfo, ProviderStatus, PublicConfig } from '@/lib/types';
@@ -415,6 +416,71 @@ export function SettingsPanel() {
             <span className="text-xs text-[var(--muted)]">
               {config ? (config.persistence_enabled ? 'Cloud storage on' : 'Guest mode') : 'Checking…'}
             </span>
+          </div>
+        </section>
+
+        <section className="settings-section" aria-labelledby="orchestration-title">
+          <h2 id="orchestration-title">Model orchestration</h2>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Recommendation only</p>
+              <p>Emberline suggests a model for the task but never changes your current model. Turn this off only together with automatic selection below.</p>
+            </div>
+            <button type="button" className="toggle" data-on={settings.orchestrationRecommendationOnly} aria-pressed={settings.orchestrationRecommendationOnly} aria-label="Toggle recommendation-only mode" onClick={() => update({ orchestrationRecommendationOnly: !settings.orchestrationRecommendationOnly })} />
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Automatic model selection</p>
+              <p>Opt-in. When on, Emberline picks the recommended model before a request and explains why. It never switches mid-response and never changes a local model to a hosted one automatically.</p>
+            </div>
+            <button type="button" className="toggle" data-on={settings.orchestrationAutomaticSelection} aria-pressed={settings.orchestrationAutomaticSelection} aria-label="Toggle automatic model selection" onClick={() => update({ orchestrationAutomaticSelection: !settings.orchestrationAutomaticSelection })} />
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Preferred execution mode</p>
+              <p>Privacy-first prefers models that run in this browser.</p>
+            </div>
+            <div className="chip-row !mt-0">
+              {(['balanced', 'local-only', 'hosted', 'privacy-first'] as const).map((value) => (
+                <button key={value} type="button" className="chip capitalize" data-active={settings.orchestrationExecutionPreference === value} onClick={() => update({ orchestrationExecutionPreference: value })}>{value === 'local-only' ? 'Local-only' : value}</button>
+              ))}
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Local-only mode</p>
+              <p>Recommend only models already installed in this browser. Nothing leaves the device.</p>
+            </div>
+            <button type="button" className="toggle" data-on={settings.orchestrationExecutionPreference === 'local-only'} aria-pressed={settings.orchestrationExecutionPreference === 'local-only'} aria-label="Toggle local-only mode" onClick={() => update({ orchestrationExecutionPreference: settings.orchestrationExecutionPreference === 'local-only' ? 'balanced' : 'local-only' })} />
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Cost preference</p>
+              <p>Lowest known cost uses declared pricing only. Unknown price is never treated as free, and no paid call is made to produce a recommendation.</p>
+            </div>
+            <div className="chip-row !mt-0">
+              {(['balanced', 'lowest', 'fastest', 'local-only', 'hosted preferred', 'manual'] as const).map((value) => (
+                <button key={value} type="button" className="chip capitalize" data-active={settings.orchestrationCostPreference === value} onClick={() => update({ orchestrationCostPreference: value })}>{value}</button>
+              ))}
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Default task</p>
+              <p>The task Emberline starts with in the Model intelligence panel. You can change it per conversation.</p>
+            </div>
+            <div className="chip-row !mt-0">
+              {TASK_OPTIONS.map((option) => (
+                <button key={option.id} type="button" className="chip" data-active={settings.orchestrationDefaultTask === option.id} title={option.description} onClick={() => update({ orchestrationDefaultTask: option.id as TaskId })}>{option.label}</button>
+              ))}
+            </div>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Manual selection preference</p>
+              <p>When on, a model you picked by hand is never replaced by automatic selection. Provider fallback for a failed request is unchanged and still labelled.</p>
+            </div>
+            <button type="button" className="toggle" data-on={settings.orchestrationManualOverride} aria-pressed={settings.orchestrationManualOverride} aria-label="Toggle manual selection preference" onClick={() => update({ orchestrationManualOverride: !settings.orchestrationManualOverride })} />
           </div>
         </section>
 

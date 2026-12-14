@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Download, ImageIcon, RefreshCw, Sparkles, Trash2, Wand2 } from 'lucide-react';
+import { ArrowLeft, Boxes, Download, ImageIcon, RefreshCw, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import { brand } from '@/lib/brand';
 import { api, dataUrl } from '@/lib/api';
 import {
@@ -162,6 +162,10 @@ export function ImageStudio() {
         <nav className="flex items-center gap-1 text-xs text-[var(--muted)]">
           <Link href="/chat" className="btn-ghost !py-1.5 !px-3 !text-[0.7rem] max-[420px]:!hidden">
             Workspace
+          </Link>
+          <Link href="/models" className="btn-ghost !py-1.5 !px-3 !text-[0.7rem] max-[420px]:!hidden">
+            <Boxes size={13} />
+            Model Hub
           </Link>
           <Link href="/settings" className="btn-ghost !py-1.5 !px-3 !text-[0.7rem] max-[420px]:!px-2">
             Settings

@@ -71,6 +71,19 @@ The fallback must be configured and support the requested capability. Before swi
 4. The text and vision models are separate public IDs so the UI never advertises vision on a text-only model.
 5. Groq's free tier has per-minute and per-day limits. A `429` maps to `provider_rate_limited`.
 
+## Model Hub discovery
+
+`/models` discovers public repositories through `GET /api/v1/models/discover`. Discovery is read-only metadata and is separate from inference. It works without a Hugging Face token; `HF_TOKEN` is used only when present and sent only to `huggingface.co` and `router.huggingface.co`.
+
+- Search, filters and sorts use documented Hub parameters (`search`, `pipeline_tag`, `author`, `library`, `inference_provider`, `filter=license:<id>`, and `sort`/`direction`).
+- Pages are 20 by default and 50 maximum, using the Hub's real cursor from the `Link` header.
+- Hosted availability comes from the Inference Providers router list, with `inferenceProviderMapping` as a fallback.
+- `HOSTED READY` means metadata suggests a compatible live provider. It does not mean the model is enabled or that inference has been verified.
+- `LOCAL CANDIDATE` means a chat model of at most 4B parameters in a transformers/ONNX repository with a known licence. Nothing is downloaded until an operator explicitly validates a local path; the existing Qwen browser model is unchanged.
+- `UNSUPPORTED`, `GATED` and `UNKNOWN` remain discoverable but cannot be selected in chat.
+
+No discovery request starts inference. No saved model becomes executable. To enable a hosted model, follow the allowlist steps below, then restart the backend and verify with a real message.
+
 ## Hugging Face hosted setup
 
 1. Create a fine-grained token at https://huggingface.co/settings/tokens with the **Make calls to Inference Providers** permission.

@@ -62,6 +62,15 @@ If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `s
 4. Each listed model is validated against the Hub provider mapping at startup. Models that are gated, lack a live text-generation provider, use an `unknown`/`other` licence, or have no provider model id are skipped. `GET /api/v1/models` shows `hosted_discovery.errors` with the reason.
 5. The adapter calls `https://router.huggingface.co/v1/chat/completions` with `model=org/model:provider`, so the request never moves to another provider. `402` maps to `hf_insufficient_credits`, `403` on a gated model to `hf_model_gated`, `429` to `provider_rate_limited`.
 
+### Model Hub discovery (no extra credentials)
+
+1. The `/models` page uses the public Hub API and the Inference Providers router. It works without a token; set `HF_TOKEN` only if you want authenticated Hub reads (for example, higher upstream limits).
+2. Allow outbound HTTPS from the backend to `huggingface.co` and `router.huggingface.co`. No other host is used.
+3. Leave the four `HUB_*` settings at their defaults unless you need a different cache lifetime, timeout, rate limit or model-card size.
+4. After deploy, open `/models` and confirm that cards show real counts and labels, filters narrow the list, and Next pages advance. Discovery is read-only; it never downloads weights and never starts billed inference.
+5. `GET /api/v1/models` must still return only executable models. `HOSTED READY` models stay non-executable until they are added to `HF_HOSTED_ALLOWED_MODELS`.
+6. If a Hugging Face outage occurs, the Hub page shows an error and retry control; chat must keep working. Rate limiting identifies guests by hashed IP, so a proxy must not collapse many users into one address if you raise limits.
+
 ### Cloudflare Workers AI (image generation)
 
 1. Open https://dash.cloudflare.com → **Workers & Pages → Workers AI**.
@@ -93,6 +102,10 @@ If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `s
    | `HF_HOSTED_ALLOWED_MODELS` | comma-separated `org/model` entries |
    | `HF_HOSTED_DEFAULT_MODEL` | optional preferred hosted model |
    | `HF_HOSTED_REQUEST_TIMEOUT` | `60` |
+   | `HUB_CACHE_TTL_SECONDS` | `300` (optional) |
+   | `HUB_REQUEST_TIMEOUT_SECONDS` | `8` (optional) |
+   | `HUB_RATE_LIMIT_PER_MINUTE` | `30` (optional) |
+   | `HUB_README_MAX_BYTES` | `64000` (optional) |
    | `CLOUDFLARE_ACCOUNT_ID` | account ID |
    | `CLOUDFLARE_API_TOKEN` | Workers AI token |
    | `SUPABASE_URL` | project URL |

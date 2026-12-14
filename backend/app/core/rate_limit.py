@@ -87,6 +87,10 @@ def _limit_for(kind: str, user_id: str | None) -> int:
         # Forced provider refreshes cause outbound work, so they are stricter
         # than ordinary reads and never inherit the full chat allowance.
         limit = min(limit, max(1, settings.refresh_rate_limit_per_minute))
+    elif kind == "hub":
+        # Hub discovery is public metadata, but it still calls an external
+        # service. Keep its own bucket instead of sharing chat's allowance.
+        limit = min(limit, max(1, settings.hub_rate_limit_per_minute))
     return limit
 
 

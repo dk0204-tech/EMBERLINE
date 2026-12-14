@@ -155,6 +155,7 @@ export default function Landing() {
           <nav className="nav-links" aria-label="Landing navigation">
             <a href="#capabilities">What you can do</a>
             <a href="#signal">How it works</a>
+            <Link href="/models">Model Hub</Link>
             <Link href="/privacy">Privacy</Link>
           </nav>
           <Link href="/chat" className="btn-primary nav-cta">
@@ -386,6 +387,7 @@ export default function Landing() {
           </span>
           <nav aria-label="Footer navigation">
             <Link href="/chat">Workspace</Link>
+            <Link href="/models">Model Hub</Link>
             <Link href="/images">Image Studio</Link>
             <Link href="/settings">Settings</Link>
             <Link href="/privacy">Privacy & notices</Link>

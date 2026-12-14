@@ -65,6 +65,11 @@ class Settings(BaseSettings):
     allow_guest: bool = True
     allow_provider_fallback: bool = False
     provider_health_ttl_seconds: int = 300
+    # Hugging Face Model Hub discovery. Separate from hosted inference config.
+    hub_cache_ttl_seconds: int = 300
+    hub_request_timeout_seconds: float = 8.0
+    hub_rate_limit_per_minute: int = 30
+    hub_readme_max_bytes: int = 64_000
     # Forced catalogue/health refresh: strict per-identity limit and a cooldown
     # so an explicit refresh cannot be repeated in a tight loop.
     refresh_rate_limit_per_minute: int = 2

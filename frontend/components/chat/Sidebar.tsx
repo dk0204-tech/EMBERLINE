@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import {
+  Boxes,
   Check,
   Image as ImageIcon,
   LogIn,
@@ -168,6 +169,10 @@ export function Sidebar({
         </div>
 
         <div className="border-t border-[var(--hairline-soft)] p-2">
+          <Link href="/models" className="side-link">
+            <Boxes size={15} />
+            Model Hub
+          </Link>
           <Link href="/images" className="side-link">
             <ImageIcon size={15} />
             Image Studio

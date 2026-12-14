@@ -1,3 +1,10 @@
+import {
+  buildDiscoverParams,
+  modelPagePath,
+  type HubDetailResponse,
+  type HubQuery,
+  type HubSearchResponse,
+} from './hub';
 import type {
   ApiErrorBody,
   ChatMessage,
@@ -68,6 +75,12 @@ async function request<T>(path: string, init?: RequestInit & { token?: string | 
 export const api = {
   publicConfig: () => request<PublicConfig>('/api/v1/config/public'),
   models: () => request<ModelsResponse>('/api/v1/models'),
+  discoverModels: (query: HubQuery) =>
+    request<HubSearchResponse>(
+      `/api/v1/models/discover?${new URLSearchParams(buildDiscoverParams(query)).toString()}`,
+    ),
+  discoverModel: (modelId: string) =>
+    request<HubDetailResponse>(modelPagePath(modelId)),
   ocr: (file: File, token?: string | null) => {
     const form = new FormData();
     form.append('file', file);

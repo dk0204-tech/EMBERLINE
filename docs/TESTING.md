@@ -20,6 +20,7 @@ Coverage:
 | xAI streaming, vision, errors, health | `tests/test_xai.py` |
 | Gemini/Groq streaming and error mapping | `tests/test_provider_regression.py` |
 | Hugging Face mapping, discovery, streaming, errors | `tests/test_huggingface.py` |
+| Model Hub search, filters, pagination, detail, cache, outages, limits | `tests/test_model_hub.py` |
 | SSE chat, stop, persistence | `tests/test_chat.py`, `tests/test_streaming.py` |
 | Context trimming and notice | `tests/test_context.py` |
 | Upload signatures, limits, PDF/TXT/DOCX, OCR errors | `tests/test_ocr.py`, `tests/test_upload.py` |
@@ -56,7 +57,7 @@ npm run test -- --run
 npm run build
 ```
 
-Unit tests cover guest storage, brand data and SSE parsing. They do not cover WebGL rendering or full browser flows.
+Unit tests cover guest storage, brand data, SSE parsing, Model Hub formatting and query parameters, saved models, model cards, the detail panel and its loading/error states. They do not cover WebGL rendering or full browser flows. The Hub stylesheet is checked by lint, typecheck and the production build, not by a layout test.
 
 ## Viewport checks
 
@@ -111,6 +112,25 @@ Needs real keys. For each provider:
 5. Select a vision model, attach a real image, and confirm the answer describes it.
 6. Press Stop mid-stream and confirm the upstream connection closes (provider dashboard usage stops growing).
 7. Force a bad key or a 429 and confirm the UI shows a safe error, not raw provider data.
+
+## Model Hub live metadata check
+
+The automated Hub tests mock HTTP. To check real discovery without enabling inference or downloading weights:
+
+```bash
+curl -s "http://127.0.0.1:8000/api/v1/models/discover?q=llama&task=text-generation&sort=likes&limit=5"
+curl -s "http://127.0.0.1:8000/api/v1/models/discover/meta-llama/Llama-3.1-8B-Instruct"
+```
+
+Confirm real IDs, non-invented counts, a working `next_cursor` when more results exist, and that the detail response includes provider metadata or an explicit absence. Then confirm:
+
+1. `GET /api/v1/models` is unchanged by the discovery call and lists only executable models.
+2. A `HOSTED READY` model is not executable until it is added to `HF_HOSTED_ALLOWED_MODELS`.
+3. A bad identifier (`../etc/passwd`, a URL, `org`) returns `400`.
+4. A rapid burst eventually returns `429` with a retry hint.
+5. Stopping the backend's network access shows a discovery error, while chat and the model selector still load.
+
+Record the label counts from the pages you actually read as a sample, not as the size of the whole Hub. Metadata presence is not inference verification.
 
 ## CI
 

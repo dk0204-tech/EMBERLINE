@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Check, Download, LogIn, LogOut, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowLeft, Boxes, Check, Download, LogIn, LogOut, RefreshCw, Trash2 } from 'lucide-react';
 import { BALL_PRESET_META } from '@/lib/presets';
 import { Dialog } from '@/components/shared/Dialog';
 import { BrandMark } from '@/components/shared/BrandMark';
@@ -134,6 +134,10 @@ export function SettingsPanel() {
         <div className="flex gap-1">
           <Link href="/chat" className="btn-ghost !hidden !px-3 !py-1.5 !text-[0.7rem] sm:!inline-flex">
             Workspace
+          </Link>
+          <Link href="/models" className="btn-ghost !hidden !px-3 !py-1.5 !text-[0.7rem] sm:!inline-flex">
+            <Boxes size={13} />
+            Model Hub
           </Link>
           <Link href="/images" className="btn-ghost !hidden !px-3 !py-1.5 !text-[0.7rem] sm:!inline-flex">
             Image Studio

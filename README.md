@@ -4,6 +4,7 @@
 
 Emberline uses real hosted inference through independent providers: xAI (Grok), Google Gemini, Groq and optionally Hugging Face Inference Providers. Answers stream from a real model, OCR runs on a real Tesseract engine, and Image Studio returns actual generated JPEGs. There are no simulated responses and no placeholder images.
 
+- Model Hub: search, filter and sort public Hugging Face repositories, inspect real metadata, compare provider availability and save models locally
 - Landing: cinematic amber composition with the CrystalizedBall core, a PlasmaWave atmosphere and a NeonGlyphs signal field
 - Chat: streaming, multi-turn, stop, regenerate, edit, attachments, markdown, highlighted code
 - Vision: send an image to a multimodal model through the backend
@@ -50,6 +51,7 @@ More captures and notes are in [`docs/screenshots/`](docs/screenshots/README.md)
 | Document Q&A | PostgreSQL full-text retrieval over owned chunks, with page references |
 | Conversation persistence | Real Supabase/Postgres when configured; local storage in guest mode |
 | Image storage | Private Supabase bucket; PostgreSQL holds metadata only |
+| Model discovery | Real public Hugging Face Hub and Inference Providers metadata; no weights downloaded, no inference |
 | Rate limits | Durable PostgreSQL counters shared across workers; local fallback without a database |
 | Auth | Real Supabase email/password when configured |
 | Tests | Backend mocked-provider tests and frontend unit tests; no live-provider tests without credentials |
@@ -67,6 +69,7 @@ frontend/ (Next.js App Router on Vercel)
 backend/ (FastAPI in Docker on Render, Tesseract installed)
    ├── xAI / Gemini / Groq / Hugging Face streaming providers (server keys only)
    ├── Capability router, context planner and durable rate limits
+   ├── Hugging Face Model Hub discovery (read-only metadata, separate from execution)
    ├── Cloudflare Workers AI image adapter + private Supabase Storage
    ├── OCR, PDF extraction and document retrieval service
    └── Supabase PostgreSQL (SQLAlchemy async + asyncpg)
@@ -75,8 +78,13 @@ backend/ (FastAPI in Docker on Render, Tesseract installed)
 - Provider abstraction: `backend/app/providers/base.py`
 - Allowlisted model router: `backend/app/providers/router.py`
 - SSE chat endpoint: `backend/app/api/routes/chat.py`
+- Model Hub discovery: `backend/app/services/model_hub.py`, `frontend/components/hub/`
 - Visual components: `frontend/components/ai/`
 - Full details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+### Model Hub discovery versus execution
+
+The Hub page at `/models` reads public Hugging Face metadata. It is not the chat model selector and cannot enable inference. `GET /api/v1/models` remains the only executable catalogue. A discovered repository receives one label: `HOSTED READY`, `LOCAL CANDIDATE`, `DISCOVERABLE`, `UNSUPPORTED`, `GATED` or `UNKNOWN`. Hosted models still require `HF_HOSTED_ALLOWED_MODELS`; local candidates are not downloaded or installed. Saved models live in this browser only. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#model-hub-discovery-and-execution) and [EMBERLINE_PHASE_4_REPORT.md](EMBERLINE_PHASE_4_REPORT.md).
 
 ### Technology
 
@@ -93,16 +101,17 @@ backend/ (FastAPI in Docker on Render, Tesseract installed)
 ```text
 .
 ├── frontend/
-│   ├── app/                 page.tsx, chat/, images/, settings/, privacy/
+│   ├── app/                 page.tsx, chat/, images/, models/, settings/, privacy/
 │   ├── components/
 │   │   ├── ai/              CrystalizedBall, DitherVeil, GlassSurface, NeonGlyphs, PlasmaWave + CSS
 │   │   ├── chat/            workspace, composer, sidebar, messages, OCR panel
+│   │   ├── hub/             Model Hub search, cards, detail panel
 │   │   ├── image-studio/
 │   │   ├── landing/
 │   │   ├── settings/
 │   │   └── shared/
 │   ├── hooks/               auth, settings, chat, media query
-│   ├── lib/                 api, brand, types, guest store, presets, image
+│   ├── lib/                 api, brand, types, hub, guest store, presets, image
 │   ├── tests/
 │   ├── package.json
 │   └── .env.example
@@ -206,6 +215,10 @@ Add the Supabase values to both `.env` files and run the migrations in order: `0
 | `HF_HOSTED_ALLOWED_MODELS` | optional | Comma-separated `org/model` or `org/model@provider` entries |
 | `HF_HOSTED_DEFAULT_MODEL` | optional | Preferred hosted model when it is the only provider |
 | `HF_HOSTED_REQUEST_TIMEOUT` | no | Default `60` seconds |
+| `HUB_CACHE_TTL_SECONDS` | no | Discovery cache lifetime, default `300` |
+| `HUB_REQUEST_TIMEOUT_SECONDS` | no | Hub metadata timeout, default `8` |
+| `HUB_RATE_LIMIT_PER_MINUTE` | no | Discovery requests per user/IP per minute, default `30` |
+| `HUB_README_MAX_BYTES` | no | Maximum model-card bytes read, default `64000` |
 | `CLOUDFLARE_ACCOUNT_ID` | for images | Workers AI account |
 | `CLOUDFLARE_API_TOKEN` | for images | Workers AI token |
 | `CLOUDFLARE_IMAGE_MODEL` | no | default `@cf/black-forest-labs/flux-2-klein-4b` |
@@ -255,7 +268,9 @@ Base path: `/api/v1`. Interactive docs at `/docs`.
 | GET | `/health/live` | Liveness |
 | GET | `/health/ready` | Database, OCR, inference, image checks |
 | GET | `/api/v1/config/public` | Non-secret capability flags |
-| GET | `/api/v1/models` | Allowlisted models with capabilities |
+| GET | `/api/v1/models` | Executable, allowlisted models with capabilities |
+| GET | `/api/v1/models/discover` | Public Hub discovery (`q`, `task`, `author`, `provider`, `library`, `license`, `min_parameters`, `max_parameters`, `sort`, `limit`, `cursor`) |
+| GET | `/api/v1/models/discover/{model_id}` | Repository metadata, provider mapping and activation state |
 | GET | `/api/v1/health/providers` | Configured/available status per provider |
 | POST | `/api/v1/chat/stream` | SSE streaming chat (context + document retrieval) |
 | POST | `/api/v1/chat/stop` | Cancel a request by `request_id` |
@@ -287,7 +302,7 @@ cd backend
 pytest
 ```
 
-Covers health, public config, model allowlist and routing, xAI streaming/vision/errors, context trimming, document chunking and owner-scoped retrieval, private storage paths and signed URLs, upload signature validation, size and page limits, PDF/TXT/DOCX extraction, OCR error paths, Cloudflare adapter success/quota/configuration, auth failure modes, conversation CRUD, ownership isolation, persistence.
+Covers health, public config, model allowlist and routing, xAI streaming/vision/errors, context trimming, document chunking and owner-scoped retrieval, private storage paths and signed URLs, upload signature validation, size and page limits, PDF/TXT/DOCX extraction, OCR error paths, Cloudflare adapter success/quota/configuration, auth failure modes, conversation CRUD, ownership isolation, persistence, and Model Hub search, filters, sorting, pagination, detail lookup, compatibility labels, caching, timeouts, outages, rate limits, token secrecy and catalogue isolation.
 
 Frontend:
 
@@ -299,7 +314,7 @@ npm run typecheck
 npm run build
 ```
 
-Covers guest storage, title derivation, SSE parsing, stream error handling, brand and presets.
+Covers guest storage, title derivation, SSE parsing, stream error handling, brand and presets, plus Model Hub formatting, query parameters, saved models, cards, detail view and loading/error states.
 
 Not covered automatically: live provider calls (need your keys), real Supabase RLS and two-user isolation, real Tesseract OCR on the host, Docker startup on this machine, real WebGL rendering and browser end-to-end flows. See [docs/TESTING.md](docs/TESTING.md) for the manual checks and exact evidence to record.
 

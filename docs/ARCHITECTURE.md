@@ -50,13 +50,72 @@ The browser never holds provider credentials. It talks only to the backend `NEXT
 | `/chat` processing | one small CrystalizedBall |
 | `/chat` normal | GlassSurface composer only |
 | `/images` | DitherVeil (lazy) |
+| `/models` | no WebGL; CSS skeletons and card grid |
 | `/settings` | one small CrystalizedBall preview |
+
+## Model Hub: discovery and execution
+
+Emberline keeps two catalogues deliberately separate.
+
+```text
+Discovery catalogue                     Executable catalogue
+GET /api/v1/models/discover             GET /api/v1/models
+  public Hugging Face metadata            Gemini, Groq, xAI, validated HF hosted,
+  may be unusable                         compatible browser-local models
+  never appears in the chat picker        every item can be routed
+```
+
+`ModelHubService` (`backend/app/services/model_hub.py`) reads the public Hub API at `https://huggingface.co/api/models` and the Inference Providers list at `https://router.huggingface.co/v1/models`. It never calls chat completions, never downloads weights and never writes to the provider registry. `/api/v1/models` does not depend on a discovery response, so a Hub outage cannot break chat or the existing model selector.
+
+### Endpoints
+
+- `GET /api/v1/models/discover` accepts `q`, `task`, `author`, `provider`, `library`, `license`, `min_parameters`, `max_parameters`, `sort`, `limit` and `cursor`. Size bounds use the Hub's `num_parameters=min:…,max:…` form. `limit` defaults to 20 and is clamped to 50. The upstream `Link: rel="next"` header supplies the cursor; only the cursor value is kept, so the client cannot redirect the backend to another host. Search and filters stay in the query string and are re-applied by the client on every page.
+- `GET /api/v1/models/discover/{model_id}` validates an `org/model` identifier, reads repository metadata, the bounded model card (`/raw/main/README.md`) and a limited file listing, then merges hosted provider metadata. It never triggers inference.
+
+Sorts map to real Hub parameters: `downloads`, `likes`, `trending`, `last_modified` and `created`. Unsupported filters or identifiers return a clean `400`; upstream failures return a safe `502` without provider bodies.
+
+### Classification
+
+Each discovered repository receives exactly one public label:
+
+| Label | Rule |
+| --- | --- |
+| `GATED` | The Hub reports the repository as gated |
+| `UNSUPPORTED` | The pipeline task has no execution path in Emberline (embeddings, audio, video, image generation outside the existing image adapter, and so on) |
+| `HOSTED READY` | A live text/vision provider mapping exists, the licence is known, and the model is not gated |
+| `LOCAL CANDIDATE` | A chat task, at most 4B parameters, transformers/ONNX library, known licence, not gated. This is a candidate only: it is not installed or downloaded |
+| `DISCOVERABLE` | Valid chat family but no hosted mapping and not a local candidate |
+| `UNKNOWN` | Missing task or other metadata prevents a stronger label |
+
+Classification is metadata, not proof of execution. In particular, `HOSTED READY` does not mean Emberline has enabled the model, and `LOCAL CANDIDATE` does not mean the browser runtime has been tested with it.
+
+### Hosted availability and activation
+
+The router list is authoritative for hosted availability; the detail path also merges the model's `inferenceProviderMapping` when needed. Provider rows expose status, provider model id, context length, maximum completion tokens, pricing, supported parameters, tool support and free-tier state when the upstream reports them. Missing values stay missing.
+
+Activation still follows the Phase 3 rule: the model must pass `HostedModelCatalog` validation and be listed in `HF_HOSTED_ALLOWED_MODELS`, with `HF_HOSTED_ENABLED=true` and `HF_TOKEN` present. The detail endpoint explains the exact state (`hosted`, `allowlist_required`, `local_candidate`, `gated`, `unsupported`) and never enables anything. A frontend user cannot change backend configuration.
+
+### Caching and failure behaviour
+
+- Results and details share a bounded in-process LRU cache, default TTL 300 seconds.
+- Identical concurrent requests use single-flight protection, so one upstream call fills one cache entry.
+- Hub requests have an 8 second timeout, bounded response reads and limited retries for transient transport failures. `429` and other client errors are not retried.
+- Discovery is rate limited per user or hashed IP (default 30 per minute, kind `hub`).
+- Failures are isolated: the page shows an error and retry control, while `/api/v1/models`, chat and existing providers keep working.
+
+### Security
+
+- Outbound hosts are fixed constants; no user-supplied URL is fetched.
+- Model ids, authors, libraries, licences, sorts, cursors and search text are pattern-validated and length-limited.
+- `HF_TOKEN`, when configured, is sent only to the two official hosts. It is never returned, logged or included in an error.
+- Model-card HTML, scripts and styles are removed before plain text is returned; remote descriptions are treated as untrusted. File listings are names only; no repository code is executed.
+- Saved models are device-local summaries (`emberline.hub.saved.v1`) and have no effect on routing.
 
 ## Backend
 
 ```text
 backend/app
-├── api/routes/       health, meta, chat, conversations, documents, images, account
+├── api/routes/       health, meta, chat, conversations, documents, images, account, model_hub
 ├── auth/             Supabase token verification dependency
 ├── core/             settings, errors, rate limit, concurrency, middleware, upload validation
 ├── database/         SQLAlchemy models and async session factory

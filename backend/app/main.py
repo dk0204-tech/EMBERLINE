@@ -8,7 +8,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import account, chat, conversations, documents, health, images, meta
+from app.api.routes import (
+    account,
+    chat,
+    conversations,
+    documents,
+    health,
+    images,
+    meta,
+    model_hub,
+)
 from app.core.config import get_settings
 from app.core.errors import AppError, app_error_handler
 from app.core.middleware import RequestContextMiddleware
@@ -16,6 +25,7 @@ from app.core.rate_limit import configure_logging
 from app.database.session import dispose_engine
 from app.providers.images import ImageProvider
 from app.providers.router import ModelRouter
+from app.services.model_hub import ModelHubService
 from app.storage.supabase import SupabaseStorage
 
 configure_logging()
@@ -27,12 +37,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.router = ModelRouter(settings)
     app.state.images = ImageProvider(settings)
     app.state.storage = SupabaseStorage(settings)
+    app.state.hub = ModelHubService(settings)
     # Validate allowlisted Hugging Face models once at startup. This is
     # fail-soft: discovery errors never stop the service from booting.
     await app.state.router.ensure_huggingface_catalog()
     yield
     await app.state.router.close()
     await app.state.images.aclose()
+    await app.state.hub.aclose()
     await app.state.storage.aclose()
     await dispose_engine()
 
@@ -74,6 +86,7 @@ async def validation_handler(_: Request, exc: RequestValidationError) -> JSONRes
 
 app.include_router(health.router)
 app.include_router(meta.router)
+app.include_router(model_hub.router)
 app.include_router(chat.router)
 app.include_router(conversations.router)
 app.include_router(documents.router)

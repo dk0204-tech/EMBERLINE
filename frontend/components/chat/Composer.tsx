@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, FileText, ImagePlus, Paperclip, Square, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, FileText, ImagePlus, Mic, Paperclip, Square, X } from 'lucide-react';
 import GlassSurface from '@/components/ai/GlassSurface';
+import { AudioRecorder } from '@/components/audio/AudioRecorder';
 import { prepareImage } from '@/lib/image';
 import { modelSummary, verificationShort } from '@/lib/models';
 import {
@@ -30,6 +31,7 @@ export function Composer({
   onRemoveDocument,
   localMode,
   localState,
+  voice,
 }: {
   onSend: (text: string, images?: ImageAttachment[]) => void;
   onStop: () => void;
@@ -45,11 +47,20 @@ export function Composer({
   onRemoveDocument: (id: string) => void;
   localMode?: boolean;
   localState?: LocalState | null;
+  voice?: {
+    enabled: boolean;
+    modelLabel: string | null;
+    maxSeconds: number;
+    maxMb: number;
+    autoSend: boolean;
+    onTranscribe: (file: Blob, filename: string) => Promise<string>;
+  };
 }) {
   const [value, setValue] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [imageError, setImageError] = useState<string | null>(null);
   const [busyAttachment, setBusyAttachment] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const selectedModel = models.find((item) => item.id === model) ?? null;
@@ -216,6 +227,24 @@ export function Composer({
               >
                 <FileText size={15} />
               </button>
+              {voice ? (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  data-active={voiceOpen}
+                  onClick={() => setVoiceOpen((current) => !current)}
+                  aria-label="Record a voice message"
+                  aria-expanded={voiceOpen}
+                  title={
+                    voice.enabled
+                      ? `Transcribe with ${voice.modelLabel ?? 'a hosted audio model'}`
+                      : 'No hosted transcription model is configured'
+                  }
+                  disabled={!voice.enabled || streaming}
+                >
+                  <Mic size={15} />
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="icon-btn"
@@ -286,6 +315,40 @@ export function Composer({
           </div>
         </GlassSurface>
       </div>
+      {voice && voiceOpen ? (
+        <div className="composer-voice">
+          <div className="composer-voice-head">
+            <span>
+              <Mic size={13} />
+              Voice message
+            </span>
+            <span>{voice.modelLabel ? `Transcribes with ${voice.modelLabel}` : 'No model available'}</span>
+          </div>
+          <AudioRecorder
+            busy={streaming}
+            maxSeconds={voice.maxSeconds}
+            maxMb={voice.maxMb}
+            disabled={!voice.enabled}
+            onTranscribe={async (file, filename) => {
+              const transcript = await voice.onTranscribe(file, filename);
+              const text = transcript.trim();
+              if (!text) throw new Error('No speech was detected. Try another recording.');
+              setValue(text);
+              textareaRef.current?.focus();
+              if (voice.autoSend && !streaming && !disabled) {
+                onSend(text, images.length ? images : undefined);
+                setValue('');
+                setImages([]);
+              }
+              return true;
+            }}
+          />
+          <p className="composer-hint">
+            Audio is sent to the selected hosted transcription provider. The transcript is inserted
+            here for review and is never sent to a text-only model as audio.
+          </p>
+        </div>
+      ) : null}
       <div className="flex items-center justify-center gap-3">
         <p className="composer-hint">
           Enter to send · Shift + Enter for a new line · {value.length}/{MAX_CHARS}

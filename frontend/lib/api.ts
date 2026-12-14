@@ -12,6 +12,14 @@ import {
   type LocalQuery,
 } from './local-models';
 import type {
+  AudioModelsResponse,
+  SpeechAudio,
+  SpeechRequest,
+  TranscriptionListResponse,
+  TranscriptionResponse,
+  TranscriptionSummary,
+} from './audio';
+import type {
   ApiErrorBody,
   ChatMessage,
   ConversationSummary,
@@ -194,6 +202,91 @@ export const api = {
       body: JSON.stringify({ request_id: requestId }),
       token,
     }),
+  audioModels: (task?: 'transcription' | 'speech', preference = 'balanced', cost = 'balanced') => {
+    const params = new URLSearchParams();
+    if (task) params.set('task', task);
+    params.set('preference', preference);
+    params.set('cost', cost);
+    return request<AudioModelsResponse>(`/api/v1/audio/models?${params.toString()}`);
+  },
+  audioVoices: (model: string, token?: string | null, refresh = false) =>
+    request<{ model: string; voices: import('./audio').AudioVoice[] }>(
+      `/api/v1/audio/voices?model=${encodeURIComponent(model)}${refresh ? '&refresh=true' : ''}`,
+      { token },
+    ),
+  transcribeAudio: (
+    file: Blob,
+    options: {
+      filename?: string;
+      model?: string | null;
+      language?: string | null;
+      prompt?: string | null;
+      persist?: boolean;
+    },
+    token?: string | null,
+  ) => {
+    const form = new FormData();
+    form.append('file', file, options.filename || 'recording.wav');
+    if (options.model) form.append('model', options.model);
+    if (options.language) form.append('language', options.language);
+    if (options.prompt) form.append('prompt', options.prompt);
+    form.append('persist', options.persist ? 'true' : 'false');
+    return request<TranscriptionResponse>('/api/v1/audio/transcriptions', {
+      method: 'POST',
+      body: form,
+      token,
+    });
+  },
+  transcriptions: (token: string, limit = 20) =>
+    request<TranscriptionListResponse>(`/api/v1/audio/transcriptions?limit=${limit}`, { token }),
+  transcription: (id: string, token: string) =>
+    request<TranscriptionSummary>(`/api/v1/audio/transcriptions/${encodeURIComponent(id)}`, {
+      token,
+    }),
+  deleteTranscription: (id: string, token: string) =>
+    request<void>(`/api/v1/audio/transcriptions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      token,
+    }),
+  synthesizeSpeech: async (payload: SpeechRequest, token?: string | null): Promise<SpeechAudio> => {
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE_URL}/api/v1/audio/speech`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw new ApiError(
+        'The API server is not reachable. Start the backend or check NEXT_PUBLIC_API_BASE_URL.',
+        'network_error',
+      );
+    }
+    if (!response.ok) {
+      let body: ApiErrorBody | null = null;
+      try {
+        body = (await response.json()) as ApiErrorBody;
+      } catch {
+        body = null;
+      }
+      throw new ApiError(
+        body?.error?.message || `Speech generation failed with status ${response.status}.`,
+        body?.error?.code || 'speech_failed',
+        response.status,
+      );
+    }
+    const duration = Number(response.headers.get('X-Audio-Duration-Ms'));
+    return {
+      blob: await response.blob(),
+      mime: response.headers.get('Content-Type') || 'audio/wav',
+      model: response.headers.get('X-Audio-Model') || payload.model || '',
+      provider: response.headers.get('X-Audio-Provider') || '',
+      durationMs: Number.isFinite(duration) && duration > 0 ? duration : undefined,
+    };
+  },
 };
 
 export interface StreamHandlers {

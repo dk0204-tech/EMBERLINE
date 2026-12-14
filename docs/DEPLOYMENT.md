@@ -25,11 +25,12 @@ This guide deploys Emberline with free-first services. Steps are ordered so each
 ## 2. Apply the database migration
 
 1. Open **SQL Editor** in Supabase.
-2. Paste and run `supabase/migrations/0001_init.sql`, then `supabase/migrations/0002_phase2.sql`.
-3. Check **Table Editor**: `profiles`, `conversations`, `messages`, `generated_images`, `user_preferences`, `usage_records`, `documents`, `document_chunks`, `rate_counters` exist.
+2. Paste and run `supabase/migrations/0001_init.sql`, then `supabase/migrations/0002_phase2.sql`, then `0003_safety.sql`. Apply the additive feature migrations from `backend/migrations/` in order: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`.
+3. Check **Table Editor**: `profiles`, `conversations`, `messages`, `generated_images`, `user_preferences`, `usage_records`, `documents`, `document_chunks`, `rate_counters`, `audio_transcriptions` exist.
 4. Check **Storage**: create a **private** `generated-images` bucket if the migration did not, with the owner-only policies from `0002_phase2.sql`.
 5. Check **Authentication → Policies**: RLS is enabled on every table with owner-only policies.
 6. Verify `generated_images` has no base64 column; images are metadata plus a Storage path.
+7. Audio has no bucket by design. `audio_transcriptions` stores transcript text only; audio bytes are never persisted.
 
 If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `supabase db push`.
 
@@ -67,6 +68,18 @@ If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `s
 1. The `/models` page uses the public Hub API and the Inference Providers router. It works without a token; set `HF_TOKEN` only if you want authenticated Hub reads (for example, higher upstream limits).
 2. Allow outbound HTTPS from the backend to `huggingface.co` and `router.huggingface.co`. No other host is used.
 3. Leave the four `HUB_*` settings at their defaults unless you need a different cache lifetime, timeout, rate limit or model-card size.
+
+### Hosted audio (optional)
+
+Audio reuses the existing provider keys; no separate audio key exists.
+
+1. Groq: `GROQ_API_KEY` enables Whisper transcription and Orpheus speech. Groq's documented limits are 25 MB for free-tier transcription and 200 characters for Orpheus input.
+2. xAI: `XAI_API_KEY` enables `/v1/stt` and `/v1/tts`. xAI TTS requires a `language`; the adapter supplies `XAI_TTS_LANGUAGE` (default `en`).
+3. Gemini: `GEMINI_API_KEY` enables Gemini TTS through the interactions endpoint. Speech is returned as WAV and Gemini requests set `store: false`.
+4. Hugging Face ASR: set `HF_TOKEN` and `HF_AUDIO_ALLOWED_MODELS` (comma-separated repos). Hosted audio readiness requires the allowlist entry; no audio repository becomes executable by discovery alone.
+5. Audio is on by default. Set `AUDIO_ENABLED=false` to remove the domain from service. Tune `AUDIO_MAX_UPLOAD_MB`, `AUDIO_MAX_DURATION_SECONDS`, `AUDIO_TIMEOUT_SECONDS`, `AUDIO_RATE_LIMIT_PER_MINUTE`, `AUDIO_SPEECH_RATE_LIMIT_PER_MINUTE`, `AUDIO_MAX_CONCURRENT_PER_USER` and `AUDIO_GLOBAL_CONCURRENT` for your plan.
+6. Defaults are `AUDIO_DEFAULT_TRANSCRIPTION_MODEL=groq/whisper-large-v3`, `AUDIO_DEFAULT_SPEECH_MODEL=groq/canopylabs/orpheus-v1-english` and `AUDIO_DEFAULT_VOICE=autumn`. Change them only to an ID that `GET /api/v1/audio/models` reports as available.
+7. Allow outbound HTTPS to `api.groq.com`, `api.x.ai`, `generativelanguage.googleapis.com` and `router.huggingface.co` when the matching provider is enabled. No audio host is fetched from user input.
 4. After deploy, open `/models` and confirm that cards show real counts and labels, filters narrow the list, and Next pages advance. Discovery is read-only; it never downloads weights and never starts billed inference.
 5. `GET /api/v1/models` must still return only executable models. `HOSTED READY` models stay non-executable until they are added to `HF_HOSTED_ALLOWED_MODELS`.
 6. If a Hugging Face outage occurs, the Hub page shows an error and retry control; chat must keep working. Rate limiting identifies guests by hashed IP, so a proxy must not collapse many users into one address if you raise limits.
@@ -175,10 +188,13 @@ Run these checks in order. Each one exercises a different layer.
 6. **OCR** — open the document reader, upload a scanned PNG or PDF. Text appears with the engine label. Click "Send to AI".
 7. **PDF** — upload a PDF under the page limit. Page separators appear for multi-page files.
 8. **Image generation** — open `/images`, generate a prompt. A real JPEG appears. Download it. Toggle the dither veil and move the pointer.
-9. **Quota handling** — use up the Cloudflare daily allocation, or temporarily use a wrong token. The UI must show an accurate error, not a placeholder image.
-10. **Guest history** — sign out. Create a conversation. Reload. The conversation is still there from local storage.
-11. **Account history** — sign in (after Supabase email confirmation). Create a conversation. Reload. It loads from Supabase. Confirm in Table Editor that `user_id` matches.
-12. **Ownership** — with a second account, request the first account's conversation ID directly:
+9. **Audio transcription** — open `/audio`, press Record, allow the microphone, speak, stop and Transcribe. The transcript appears for review. Play the preview and confirm it was not uploaded before you pressed Transcribe. Deny permission in a second run and confirm the server error is not shown.
+10. **Speech synthesis** — in `/audio` → Speak, pick a configured model and a listed voice, generate, play and download the result. Confirm an unavailable model cannot be selected and no audio file is retained on the server.
+11. **Voice in chat** — record or upload a clip in the composer, transcribe, edit the inserted text, then send it. Confirm the transcript is inserted before sending unless automatic sending is explicitly enabled in Settings.
+12. **Quota handling** — use up the Cloudflare daily allocation, or temporarily use a wrong token. The UI must show an accurate error, not a placeholder image.
+13. **Guest history** — sign out. Create a conversation. Reload. The conversation is still there from local storage.
+14. **Account history** — sign in (after Supabase email confirmation). Create a conversation. Reload. It loads from Supabase. Confirm in Table Editor that `user_id` matches.
+15. **Ownership** — with a second account, request the first account's conversation ID directly:
 
     ```bash
     curl -H "Authorization: Bearer <second-token>" \
@@ -186,9 +202,9 @@ Run these checks in order. Each one exercises a different layer.
     ```
 
     Expect 404.
-13. **CORS** — the browser console has no CORS errors on `/chat` and `/images`.
-14. **Mobile** — at 390×844 and 375×812, the sidebar opens as a drawer, the composer is usable, and there is no horizontal scroll.
-15. **Reduced motion** — enable it in Settings or the OS. The orb stops animating and the intro is skipped.
+16. **CORS** — the browser console has no CORS errors on `/chat`, `/images` and `/audio`.
+17. **Mobile** — at 390×844 and 375×812, the sidebar opens as a drawer, the composer is usable, and there is no horizontal scroll.
+18. **Reduced motion** — enable it in Settings or the OS. The orb stops animating and the intro is skipped.
 
 ## 8. Cold starts
 
@@ -235,5 +251,7 @@ If Docker is not installed locally, Render builds the same Dockerfile.
 - It does not host a model on Render.
 - It does not use Vercel serverless functions for inference.
 - It does not store SQLite on Render.
+- It does not store audio recordings or create an audio bucket. Only opt-in transcript text is persisted.
+- It does not run audio models locally in the browser or the backend.
 - It does not put the Supabase service-role key in the browser.
 - It does not claim a feature works until you verify it with your own credentials.

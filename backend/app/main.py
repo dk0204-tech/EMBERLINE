@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.routes import (
     account,
+    audio,
     chat,
     conversations,
     documents,
@@ -19,6 +20,7 @@ from app.api.routes import (
     meta,
     model_hub,
 )
+from app.audio.router import AudioRouter
 from app.core.config import get_settings
 from app.core.errors import AppError, app_error_handler
 from app.core.middleware import RequestContextMiddleware
@@ -38,6 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     app.state.router = ModelRouter(settings)
     app.state.images = ImageProvider(settings)
+    app.state.audio = AudioRouter(settings)
     app.state.storage = SupabaseStorage(settings)
     app.state.hub = ModelHubService(settings)
     app.state.local_catalogue = LocalModelCatalogue(settings)
@@ -47,6 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
     await app.state.router.close()
     await app.state.images.aclose()
+    await app.state.audio.aclose()
     await app.state.hub.aclose()
     await app.state.local_catalogue.aclose()
     await app.state.storage.aclose()
@@ -96,4 +100,5 @@ app.include_router(chat.router)
 app.include_router(conversations.router)
 app.include_router(documents.router)
 app.include_router(images.router)
+app.include_router(audio.router)
 app.include_router(account.router)

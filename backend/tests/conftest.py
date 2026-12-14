@@ -10,6 +10,7 @@ os.environ.setdefault("ALLOW_GUEST", "true")
 
 from app.core.config import Settings, get_settings  # noqa: E402
 from app.main import app  # noqa: E402
+from app.audio.router import AudioRouter  # noqa: E402
 from app.providers.images import ImageProvider  # noqa: E402
 from app.providers.router import ModelRouter  # noqa: E402
 from app.services.local_catalogue import LocalModelCatalogue  # noqa: E402
@@ -20,6 +21,7 @@ GET_SETTINGS_MODULES = [
     "app.api.routes.health",
     "app.api.routes.meta",
     "app.api.routes.documents",
+    "app.api.routes.audio",
     "app.core.rate_limit",
     "app.services.ocr",
     "app.database.session",
@@ -56,6 +58,7 @@ def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
 async def client(settings: Settings) -> AsyncIterator[AsyncClient]:
     app.state.router = ModelRouter(settings)
     app.state.images = ImageProvider(settings)
+    app.state.audio = AudioRouter(settings)
     app.state.storage = SupabaseStorage(settings)
     app.state.hub = ModelHubService(settings)
     app.state.local_catalogue = LocalModelCatalogue(settings)

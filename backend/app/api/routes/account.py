@@ -16,6 +16,7 @@ from app.api.deps import get_storage
 from app.auth.deps import AuthUser, user_required
 from app.core.errors import AppError
 from app.database.models import (
+    AudioTranscription,
     Conversation,
     DeletionJob,
     Document,
@@ -131,6 +132,26 @@ async def export_account(
             {"kind": row.kind, "provider": row.provider, "model": row.model, "created_at": _iso(row.created_at)}
             for row in usage
         ]
+        transcriptions = (
+            await session.execute(
+                select(AudioTranscription)
+                .where(AudioTranscription.user_id == user.id)
+                .order_by(AudioTranscription.created_at)
+            )
+        ).scalars().all()
+        transcription_payload = [
+            {
+                "id": row.id,
+                "text": row.transcript,
+                "model": row.model,
+                "provider": row.provider,
+                "language": row.language,
+                "duration_ms": row.duration_ms,
+                "size_bytes": row.size_bytes,
+                "created_at": _iso(row.created_at),
+            }
+            for row in transcriptions
+        ]
 
     payload = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
@@ -155,6 +176,7 @@ async def export_account(
         "conversations": conversation_payload,
         "images": image_payload,
         "documents": document_payload,
+        "audio_transcriptions": transcription_payload,
         "usage": usage_payload,
     }
 

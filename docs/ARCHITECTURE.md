@@ -171,7 +171,8 @@ The frontend installs a chosen quantization by its pinned revision using `https:
 
 ```text
 backend/app
-├── api/routes/       health, meta, chat, conversations, documents, images, account, model_hub
+├── api/routes/       health, meta, chat, conversations, documents, images, account, model_hub, audio
+├── audio/            typed ASR/TTS interfaces, validation, providers, capability router
 ├── auth/             Supabase token verification dependency
 ├── core/             settings, errors, rate limit, concurrency, middleware, upload validation
 ├── database/         SQLAlchemy models and async session factory
@@ -245,6 +246,25 @@ Files stay in memory for the request. Limits: `MAX_UPLOAD_MB`, `MAX_PDF_PAGES`, 
 
 `ImageProvider` posts multipart form data (`prompt`, `width`, and `height`) to the configured Cloudflare Workers AI FLUX.2 Klein 4B REST endpoint with the account ID and token. Aspect ratios map to fixed sizes; the model's four inference steps are fixed. The base64 image response is validated before it is returned or stored. 429 becomes an accurate quota message. When an account and database are configured, metadata and the image are stored in `generated_images`.
 
+### Audio domain
+
+Audio is deliberately separate from chat completions. `app/audio/interfaces.py` defines `AudioTask`, `TranscriptionRequest/Result`, `SpeechRequest/Result`, `AudioModelInfo`, `Voice` and `AudioRecommendation`. `app/audio/router.py` resolves only exact catalogue IDs: an unavailable model fails with `audio_model_unavailable`; there is no silent substitution, and a named model is never swapped for the default. `app/audio/validation.py` inspects upload bytes before any provider call (magic bytes, declared MIME, size, duration, sample rate, channels, encoding and corruption), with configurable caps.
+
+Hosted adapters live in `app/audio/providers/`:
+
+| Provider | Task | Endpoint | Verified behaviour |
+| --- | --- | --- | --- |
+| Groq | ASR | `POST /openai/v1/audio/transcriptions` | `whisper-large-v3`, `whisper-large-v3-turbo`; JSON, verbose JSON or text |
+| Groq | TTS | `POST /openai/v1/audio/speech` | Orpheus models, 200-character input, WAV output |
+| xAI | STT | `POST /v1/stt` | `grok-voice-transcribe-2.0`, multipart, up to 500 MB |
+| xAI | TTS | `POST /v1/tts` | Requires `language`; returns base64 audio plus content type |
+| Gemini | TTS | `POST /v1beta/interactions` | Unary WAV, documented prebuilt voices, `store: false` |
+| Hugging Face | ASR | `POST /router/v1/audio/transcriptions` | Only operator-allowlisted repos with `HF_AUDIO_ALLOWED_MODELS` |
+
+`AudioRouter` exposes `models`, `voices`, `transcribe`, `synthesize` and `recommendations`. Recommendations are deterministic eligibility evidence, not an accuracy or quality benchmark; they can exclude a model under a preference but never invent a measured score. Audio IDs are absent from `GET /api/v1/models` and the chat selector.
+
+Routes live in `app/api/routes/audio.py`: `GET /models`, `GET /voices`, `POST/GET /transcriptions`, `GET/DELETE /transcriptions/{id}` and `POST /speech`. Uploads and speech calls share per-user and global leases and stricter rate-limit buckets. Audio bytes remain in request memory; transcript rows exist only when a signed-in user sends `persist=true` and persistence is configured. Speech responses use `no-store` and return only audio bytes plus model/provider metadata headers.
+
 ### Authentication and ownership
 
 - The frontend sends the Supabase access token as `Authorization: Bearer …`.
@@ -257,7 +277,12 @@ Files stay in memory for the request. Limits: `MAX_UPLOAD_MB`, `MAX_PDF_PAGES`, 
 
 `supabase/migrations/0001_init.sql` is the single source of truth for the hosted database. It creates profiles, conversations, messages, generated images, preferences, usage records, indexes, triggers and RLS policies, plus the private `generated-images` storage bucket.
 
+Additive feature migrations live in `backend/migrations/` and are applied after the base schema: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql` and `003_create_audio_transcriptions.sql`. The audio migration adds `audio_transcriptions` with owner-scoped RLS; it never stores audio bytes and no audio bucket is created.
+
 SQLAlchemy models in `backend/app/database/models.py` mirror that schema. Alembic is intentionally not used as a second migration path: two competing histories on a Supabase project is a common source of drift. If you move to a self-managed Postgres, you can generate an Alembic baseline from these models.
+
+- Audio has no browser-local runtime in this release. Discovery can label an audio repo `LOCAL CANDIDATE`, but no local audio worker is shipped, and `local-only` audio preferences exclude hosted models instead of substituting one.
+- Audio quality and accuracy are not measured. The catalogue exposes documented limits and provider evidence only.
 
 ## Security controls
 
@@ -267,16 +292,17 @@ SQLAlchemy models in `backend/app/database/models.py` mirror that schema. Alembi
 | CORS | Explicit origin allowlist from `FRONTEND_ORIGINS` |
 | Authentication | Supabase JWT checked server-side per request |
 | Ownership | User-scoped queries plus RLS |
-| Uploads | Magic-byte detection, size cap, page cap, timeouts |
-| Rate limits | Sliding window per user or IP; stricter for images |
-| Model allowlist | Router rejects any ID not enabled by the server |
+| Uploads | Magic-byte detection, size cap, page cap, duration/channel caps, timeouts |
+| Rate limits | Durable sliding window per user or IP; stricter buckets for images and audio |
+| Audio | Separate typed domain; no chat-completions route; no default retention |
+| Model allowlist | Router rejects any ID not enabled by the server; audio IDs stay out of chat |
 | Errors | Stable codes and safe messages; stack traces only in logs |
 | SQL | SQLAlchemy parameters throughout |
 | Logs | No message content or prompts are logged |
 
 ## Known limits
 
-- Rate limiting is in-process. With multiple Render instances, use a shared store.
+- Rate limits use durable PostgreSQL counters when `DATABASE_URL` is set; the in-process fallback applies only to local development without a database.
 - Render free instances sleep. First request after a cold start is slow; the frontend shows a clear connection error if the API is unreachable.
 - In-memory stop registry is per instance.
 - Base64 chat images are sent to the model but not stored in the database; only MIME metadata is saved with the message.

@@ -83,6 +83,12 @@ def _limit_for(kind: str, user_id: str | None) -> int:
         limit = min(limit, settings.image_rate_limit_per_minute)
     elif kind == "ocr":
         limit = min(limit, settings.ocr_rate_limit_per_minute)
+    elif kind == "audio":
+        # Audio uploads are expensive and carry private recordings. They get a
+        # dedicated, stricter bucket instead of sharing the chat allowance.
+        limit = min(limit, max(1, settings.audio_rate_limit_per_minute))
+    elif kind == "speech":
+        limit = min(limit, max(1, settings.audio_speech_rate_limit_per_minute))
     elif kind == "refresh":
         # Forced provider refreshes cause outbound work, so they are stricter
         # than ordinary reads and never inherit the full chat allowance.

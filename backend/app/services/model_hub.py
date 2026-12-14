@@ -42,6 +42,21 @@ SEARCH = re.compile(r"^[\w \-.:/'@+]{1,100}$", re.UNICODE)
 CHAT_TASKS = frozenset(
     {"text-generation", "text2text-generation", "conversational", "image-text-to-text"}
 )
+# Audio pipeline tags Emberline can discover. They never enter the text-chat
+# selector. Hosted ASR is executable only for the operator allowlist; TTS and
+# audio understanding remain discovery-only in this release.
+AUDIO_ASR_TASKS = frozenset({"automatic-speech-recognition"})
+AUDIO_TASKS = frozenset(
+    {
+        "automatic-speech-recognition",
+        "text-to-speech",
+        "text-to-audio",
+        "audio-classification",
+        "audio-to-audio",
+        "voice-activity-detection",
+        "audio-text-to-text",
+    }
+)
 # Model families Emberline has no execution path for.
 UNSUPPORTED_TASKS = frozenset(
     {
@@ -55,12 +70,6 @@ UNSUPPORTED_TASKS = frozenset(
         "question-answering",
         "summarization",
         "translation",
-        "automatic-speech-recognition",
-        "audio-classification",
-        "audio-to-audio",
-        "text-to-speech",
-        "text-to-audio",
-        "voice-activity-detection",
         "text-to-image",
         "image-to-image",
         "image-to-video",
@@ -87,8 +96,8 @@ UNSUPPORTED_TASKS = frozenset(
         "graph-ml",
     }
 )
-ALL_TASKS = CHAT_TASKS | UNSUPPORTED_TASKS | frozenset(
-    {"any-to-any", "audio-text-to-text", "image-text-to-text"}
+ALL_TASKS = CHAT_TASKS | AUDIO_TASKS | UNSUPPORTED_TASKS | frozenset(
+    {"any-to-any", "image-text-to-text"}
 )
 LIBRARIES = frozenset(
     {
@@ -364,6 +373,26 @@ def _local_candidate(
     if gated or not licence_supported:
         return False
     if task not in {"text-generation", "text2text-generation"}:
+        return False
+    if parameters is None or parameters > LOCAL_MAX_PARAMETERS:
+        return False
+    return (library or "").lower() in LOCAL_LIBRARIES
+
+
+def _audio_local_candidate(
+    task: str | None,
+    gated: bool,
+    parameters: int | None,
+    library: str | None,
+    licence_supported: bool,
+) -> bool:
+    """Audio weights that are plausible for a browser-local runtime.
+
+    Emberline does not ship a local audio worker in this release, so this is
+    only a candidate signal. It never claims LOCAL READY and never makes a
+    model executable.
+    """
+    if gated or not licence_supported or task not in AUDIO_TASKS:
         return False
     if parameters is None or parameters > LOCAL_MAX_PARAMETERS:
         return False
@@ -660,12 +689,31 @@ class ModelHubService:
             and hosted_available
             and licence_supported
         )
+        audio_allowlisted = model_id in self.settings.hf_audio_allowed_models_list
+        audio_hosted_ready = (
+            not gated
+            and task in AUDIO_ASR_TASKS
+            and audio_allowlisted
+            and hosted_available
+            and licence_supported
+            and self.settings.hf_audio_configured
+        )
         local_candidate = _local_candidate(
+            task, gated, parameters, library, licence_supported
+        )
+        audio_local_candidate = _audio_local_candidate(
             task, gated, parameters, library, licence_supported
         )
 
         if gated:
             compatibility = "GATED"
+        elif task in AUDIO_TASKS:
+            if audio_hosted_ready:
+                compatibility = "HOSTED READY"
+            elif audio_local_candidate:
+                compatibility = "LOCAL CANDIDATE"
+            else:
+                compatibility = "DISCOVERABLE"
         elif task in UNSUPPORTED_TASKS or (task and task not in CHAT_TASKS):
             compatibility = "UNSUPPORTED"
         elif hosted_ready:
@@ -699,6 +747,11 @@ class ModelHubService:
             "provider_count": sum(1 for p in providers if p.get("status") == "live"),
             "hosted_available": hosted_available,
             "hosted_ready": hosted_ready,
+            "audio_hosted_ready": audio_hosted_ready,
+            "audio_allowlisted": audio_allowlisted,
+            "audio_local_candidate": audio_local_candidate,
+            "audio_task": task in AUDIO_TASKS,
+            "executable_audio": audio_hosted_ready,
             "local_candidate": local_candidate,
             "licence_supported": licence_supported,
             "compatibility": compatibility,

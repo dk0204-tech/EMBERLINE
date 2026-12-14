@@ -51,6 +51,34 @@ class Settings(BaseSettings):
     supabase_storage_bucket: str = "generated-images"
     database_url: str = ""
 
+    # Phase 9 audio. Hosted audio is separate from chat completions; every
+    # provider is opt-in through its existing server-side API key. Audio bytes
+    # are processed in memory and are not persisted by default.
+    audio_enabled: bool = True
+    audio_max_upload_mb: int = 25
+    audio_max_duration_seconds: float = 600.0
+    audio_min_duration_seconds: float = 0.1
+    audio_min_sample_rate: int = 8_000
+    audio_max_sample_rate: int = 96_000
+    audio_max_channels: int = 8
+    audio_timeout_seconds: float = 120.0
+    audio_rate_limit_per_minute: int = 12
+    audio_speech_rate_limit_per_minute: int = 12
+    audio_max_concurrent_per_user: int = 2
+    audio_global_concurrent: int = 6
+    audio_lease_seconds: int = 180
+    audio_default_transcription_model: str = "groq/whisper-large-v3"
+    audio_default_speech_model: str = "groq/canopylabs/orpheus-v1-english"
+    audio_default_voice: str = "autumn"
+    groq_asr_model: str = "whisper-large-v3"
+    groq_tts_model: str = "canopylabs/orpheus-v1-english"
+    xai_stt_model: str = "grok-voice-transcribe-2.0"
+    xai_tts_language: str = "en"
+    gemini_tts_model: str = "gemini-3.8-flash-tts"
+    # Hugging Face hosted ASR is only enabled for an explicit allowlist of
+    # audio repositories. Audio ids never enter the text chat catalogue.
+    hf_audio_allowed_models: str = ""
+
     max_upload_mb: int = 10
     max_pdf_pages: int = 20
     max_document_chars: int = 200_000
@@ -128,12 +156,42 @@ class Settings(BaseSettings):
         """Hosted inference needs the switch, a token and an explicit allowlist."""
         return bool(self.hf_hosted_enabled and self.hf_token and self.hf_allowed_models_list)
 
+    @property
+    def hf_audio_allowed_models_list(self) -> list[str]:
+        return [
+            item.strip() for item in self.hf_audio_allowed_models.split(",") if item.strip()
+        ]
+
+    @property
+    def hf_audio_configured(self) -> bool:
+        return bool(self.hf_token and self.hf_audio_allowed_models_list)
+
+    @property
+    def audio_configured(self) -> bool:
+        return bool(
+            self.audio_enabled
+            and (
+                self.groq_api_key
+                or self.xai_api_key
+                or self.gemini_api_key
+                or self.hf_audio_configured
+            )
+        )
+
     def provider_configuration(self) -> dict[str, bool]:
         return {
             "xai": bool(self.xai_api_key),
             "gemini": bool(self.gemini_api_key),
             "groq": bool(self.groq_api_key),
             "huggingface": self.hf_hosted_configured,
+        }
+
+    def audio_configuration(self) -> dict[str, bool]:
+        return {
+            "groq": bool(self.groq_api_key),
+            "xai": bool(self.xai_api_key),
+            "gemini": bool(self.gemini_api_key),
+            "huggingface": self.hf_audio_configured,
         }
 
 

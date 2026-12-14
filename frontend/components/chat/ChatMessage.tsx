@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Copy, FileText, Pencil, RefreshCw, X } from 'lucide-react';
+import { Check, Copy, FileText, Pencil, RefreshCw, Volume2, VolumeX, X } from 'lucide-react';
 import { Markdown } from '@/components/shared/Markdown';
 import { ProcessingOrb } from './ProcessingOrb';
 import type { ChatMessage as ChatMessageType } from '@/lib/types';
@@ -12,12 +12,18 @@ export function ChatMessage({
   canRegenerate,
   onEdit,
   onRegenerate,
+  canSpeak,
+  isSpeaking,
+  onSpeak,
 }: {
   message: ChatMessageType;
   isStreaming: boolean;
   canRegenerate: boolean;
   onEdit: (id: string, content: string) => void;
   onRegenerate: () => void;
+  canSpeak?: boolean;
+  isSpeaking?: boolean;
+  onSpeak?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -77,6 +83,17 @@ export function ChatMessage({
             {!isUser && canRegenerate && !isStreaming ? (
               <button type="button" className="icon-btn" onClick={onRegenerate} aria-label="Regenerate answer" title="Regenerate">
                 <RefreshCw size={13} />
+              </button>
+            ) : null}
+            {!isUser && canSpeak && message.content && !isStreaming ? (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={onSpeak}
+                aria-label={isSpeaking ? 'Stop reading answer' : 'Read answer aloud'}
+                title={isSpeaking ? 'Stop reading' : 'Read aloud'}
+              >
+                {isSpeaking ? <VolumeX size={13} /> : <Volume2 size={13} />}
               </button>
             ) : null}
           </div>

@@ -49,6 +49,10 @@ More captures and notes are in [`docs/screenshots/`](docs/screenshots/README.md)
 | OCR | Real Tesseract 5 in the backend Docker image |
 | PDF extraction | Real PyMuPDF text extraction, OCR for scanned pages |
 | Image generation | Real Cloudflare Workers AI call, real JPEG returned |
+| Speech-to-text | Real hosted call (Groq, xAI, Gemini or allowlisted Hugging Face) when that audio provider is configured |
+| Text-to-speech | Real hosted call (Groq, xAI or Gemini) when that provider is configured |
+| Voice notes in chat | Explicit microphone recording or upload, transcript reviewed before sending; audio is never sent to a text model |
+| Audio retention | None by default; transcript text can be saved to your own account when you opt in |
 | Document Q&A | PostgreSQL full-text retrieval over owned chunks, with page references |
 | Conversation persistence | Real Supabase/Postgres when configured; local storage in guest mode |
 | Image storage | Private Supabase bucket; PostgreSQL holds metadata only |
@@ -73,6 +77,7 @@ backend/ (FastAPI in Docker on Render, Tesseract installed)
    ├── Hugging Face Model Hub discovery (read-only metadata, separate from execution)
    ├── Browser-local ONNX model catalogue and pinned-revision installer
    ├── Cloudflare Workers AI image adapter + private Supabase Storage
+   ├── Audio domain (ASR, TTS, voice metadata) with typed audio-only providers
    ├── OCR, PDF extraction and document retrieval service
    └── Supabase PostgreSQL (SQLAlchemy async + asyncpg)
 ```
@@ -89,6 +94,10 @@ backend/ (FastAPI in Docker on Render, Tesseract installed)
 The Hub page at `/models` reads public Hugging Face metadata. It is not the chat model selector and cannot enable inference. `GET /api/v1/models` remains the only executable catalogue. A discovered repository receives one compatibility label: `HOSTED READY`, `LOCAL CANDIDATE`, `DISCOVERABLE`, `UNSUPPORTED`, `GATED` or `UNKNOWN`.
 
 The detail view also shows a lifecycle state: `DISCOVERED`, `HOSTED_READY`, `LOCAL_CANDIDATE`, `CONFIGURATION_REQUIRED`, `CONFIGURED_UNVERIFIED`, `MODEL_VERIFIED`, `INFERENCE_VERIFIED` or `UNAVAILABLE`. Provider metadata can reach `MODEL_VERIFIED`. Only an explicit operator command can reach `INFERENCE_VERIFIED`. Hosted models still require `HF_HOSTED_ALLOWED_MODELS`; local candidates are not downloaded or installed. Saved models live in this browser only.
+
+### Audio
+
+Audio has its own domain at `backend/app/audio/` and its own routes under `/api/v1/audio`. It is never routed through `ChatProvider` or the chat-completions endpoint. The `/audio` page transcribes recordings, generates speech with documented voices, and lists only audio models Emberline can actually execute or attest. Microphone capture needs an explicit click, shows a recording indicator, and transmits only when you press Transcribe. Audio bytes are processed in memory and are not stored; a transcript is saved only when you opt in while signed in. See [EMBERLINE_PHASE_9_REPORT.md](EMBERLINE_PHASE_9_REPORT.md).
 
 ### Browser-local models
 
@@ -236,6 +245,18 @@ Add the Supabase values to both `.env` files and run the migrations in order: `0
 | `HF_HOSTED_DEFAULT_MODEL` | optional | Preferred hosted model when it is the only provider |
 | `HF_HOSTED_REQUEST_TIMEOUT` | no | Default `60` seconds |
 | `HF_INFERENCE_VERIFICATION_FILE` | optional | Operator-owned JSON record of explicit inference checks; empty by default |
+| `HF_AUDIO_ALLOWED_MODELS` | optional | Comma-separated audio repos allowlisted for hosted ASR via Hugging Face |
+| `AUDIO_ENABLED` | no | Default `true`; set `false` to disable the audio domain |
+| `AUDIO_MAX_UPLOAD_MB` | no | Default `25`; also capped by the provider and server limits |
+| `AUDIO_MAX_DURATION_SECONDS` | no | Default `600` |
+| `AUDIO_TIMEOUT_SECONDS` | no | Upstream audio request timeout, default `120` |
+| `AUDIO_RATE_LIMIT_PER_MINUTE` | no | Transcription requests per user/IP per minute, default `12` |
+| `AUDIO_SPEECH_RATE_LIMIT_PER_MINUTE` | no | Speech requests per user/IP per minute, default `12` |
+| `AUDIO_MAX_CONCURRENT_PER_USER` | no | Default `2` |
+| `AUDIO_GLOBAL_CONCURRENT` | no | Default `6` |
+| `AUDIO_DEFAULT_TRANSCRIPTION_MODEL` | no | Default `groq/whisper-large-v3` |
+| `AUDIO_DEFAULT_SPEECH_MODEL` | no | Default `groq/canopylabs/orpheus-v1-english` |
+| `AUDIO_DEFAULT_VOICE` | no | Default `autumn` (Groq Orpheus) |
 | `HUB_CACHE_TTL_SECONDS` | no | Discovery cache lifetime, default `300` |
 | `HUB_REQUEST_TIMEOUT_SECONDS` | no | Hub metadata timeout, default `8` |
 | `HUB_RATE_LIMIT_PER_MINUTE` | no | Discovery requests per user/IP per minute, default `30` |
@@ -304,6 +325,12 @@ Base path: `/api/v1`. Interactive docs at `/docs`.
 | POST | `/api/v1/vision/analyze` | Multipart image + prompt |
 | POST | `/api/v1/images/generate` | Prompt + aspect ratio, idempotency key |
 | GET | `/api/v1/images/history` | Signed URLs for the signed-in user |
+| GET | `/api/v1/audio/models` | Executable audio catalogue and selection evidence (`task`) |
+| GET | `/api/v1/audio/voices` | Documented or provider-returned voices for a speech model |
+| POST | `/api/v1/audio/transcriptions` | Multipart audio transcription; optional opt-in persistence |
+| GET | `/api/v1/audio/transcriptions` | Saved transcripts for the signed-in user |
+| GET/DELETE | `/api/v1/audio/transcriptions/{id}` | Read or delete one owned transcript |
+| POST | `/api/v1/audio/speech` | Text-to-speech; returns audio bytes with `no-store` |
 | GET/DELETE | `/api/v1/account/export`, `/api/v1/account` | Account export or deletion |
 
 Error shape:

@@ -71,6 +71,32 @@ The fallback must be configured and support the requested capability. Before swi
 4. The text and vision models are separate public IDs so the UI never advertises vision on a text-only model.
 5. Groq's free tier has per-minute and per-day limits. A `429` maps to `provider_rate_limited`.
 
+## Hosted audio
+
+Audio is a separate domain. It never uses `ChatProvider`, `POST /api/v1/chat/stream` or a chat-completions model, and audio model IDs never appear in the chat selector. `GET /api/v1/audio/models` lists only adapters present in this release. Each entry states its real task, formats, limits, voices and evidence; availability requires the provider key on the server.
+
+| Provider | Task | Env key | Endpoint | Default model | Documented limits |
+| --- | --- | --- | --- | --- | --- |
+| Groq | Transcription | `GROQ_API_KEY` | `POST https://api.groq.com/openai/v1/audio/transcriptions` | `whisper-large-v3` | 25 MB free tier, 0.01 s minimum, flac/mp3/mp4/mpeg/mpga/m4a/ogg/wav/webm |
+| Groq | Speech | `GROQ_API_KEY` | `POST https://api.groq.com/openai/v1/audio/speech` | `canopylabs/orpheus-v1-english` | 200 characters, WAV output |
+| xAI | Transcription | `XAI_API_KEY` | `POST https://api.x.ai/v1/stt` | `grok-voice-transcribe-2.0` | 500 MB maximum; container formats auto-detected |
+| xAI | Speech | `XAI_API_KEY` | `POST https://api.x.ai/v1/tts` | `tts` | 60,000 characters; `language` required; `mp3`/`wav`/`pcm`/`mulaw`/`alaw` output |
+| Gemini | Speech | `GEMINI_API_KEY` | `POST https://generativelanguage.googleapis.com/v1beta/interactions` | `gemini-3.8-flash-tts` | Unary WAV, 24 kHz mono PCM, documented prebuilt voices, `store: false` |
+| Hugging Face | Transcription | `HF_TOKEN` + `HF_AUDIO_ALLOWED_MODELS` | `POST https://router.huggingface.co/v1/audio/transcriptions` | allowlisted repo | Only operator-allowlisted audio repos; OpenAI-compatible multipart |
+
+Rules enforced by the backend:
+
+- A named model must be in the executable audio catalogue. If it is unavailable, the request fails with `audio_model_unavailable`; no fallback and no silent substitution.
+- Uploads are validated from bytes before the provider call: magic bytes, declared MIME agreement, size, duration, sample rate, channel count, encoding and structural corruption. Caps come from `AUDIO_MAX_UPLOAD_MB`, `AUDIO_MAX_DURATION_SECONDS`, `AUDIO_MIN_DURATION_SECONDS`, `AUDIO_MIN_SAMPLE_RATE`, `AUDIO_MAX_SAMPLE_RATE` and `AUDIO_MAX_CHANNELS`.
+- Audio bytes stay in process memory for the request and are not persisted or logged. `POST /api/v1/audio/transcriptions` saves only the transcript text, and only when a signed-in caller sends `persist=true` and `DATABASE_URL` is configured.
+- `GET /api/v1/audio/voices` returns only documented voices or a provider-returned list. Provider metadata failures do not invent a voice.
+- Speech responses are audio bytes with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Audio-Model` and `X-Audio-Provider`. Errors are sanitised; upstream bodies are not returned.
+- Per-user and global concurrency leases plus the `audio` and `speech` rate-limit buckets bound upstream load.
+
+Hugging Face audio discovery is metadata-only unless an operator lists the repository in `HF_AUDIO_ALLOWED_MODELS`. Audio repos are labelled `HOSTED READY` only when that allowlist entry, `HF_TOKEN` and a live audio provider mapping agree; otherwise they stay `LOCAL CANDIDATE`, `DISCOVERABLE`, `GATED` or `UNSUPPORTED`. No local audio worker ships in this release, so `LOCAL CANDIDATE` is never executable and `local-only` audio preferences exclude hosted models rather than substituting one.
+
+No audio accuracy, latency or quality benchmark is recorded, so the UI makes none.
+
 ## Model Hub discovery
 
 `/models` discovers public repositories through `GET /api/v1/models/discover`. Discovery is read-only metadata and is separate from inference. It works without a Hugging Face token; `HF_TOKEN` is used only when present and sent only to `huggingface.co` and `router.huggingface.co`.
@@ -80,6 +106,7 @@ The fallback must be configured and support the requested capability. Before swi
 - Hosted availability comes from the Inference Providers router list, with `inferenceProviderMapping` as a fallback.
 - `HOSTED READY` means metadata suggests a compatible live provider. It does not mean the model is enabled or that inference has been verified.
 - `LOCAL CANDIDATE` means a chat model of at most 4B parameters in a transformers/ONNX repository with a known licence. Nothing is downloaded until an operator explicitly validates a local path; the existing Qwen browser model is unchanged.
+- Audio pipeline repos (ASR, TTS, audio classification, audio-to-audio, VAD) are discovered separately. They never enter the chat catalogue. Hosted audio readiness requires an explicit `HF_AUDIO_ALLOWED_MODELS` entry; local audio remains a candidate label only.
 - `UNSUPPORTED`, `GATED` and `UNKNOWN` remain discoverable but cannot be selected in chat.
 
 No discovery request starts inference. No saved model becomes executable. To enable a hosted model, follow the allowlist steps below, then restart the backend and verify with a real message.

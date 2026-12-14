@@ -360,15 +360,19 @@ async def test_local_candidate_needs_size_library_and_task() -> None:
     assert (await hub3.service().discover())["items"][0]["local_candidate"] is False
 
 
-async def test_unsupported_tasks_stay_discoverable() -> None:
+async def test_audio_tasks_stay_discoverable_and_never_executable() -> None:
     hub = Hub()
     hub.list_payload = [
         model_payload(pipeline_tag="automatic-speech-recognition", library_name="transformers")
     ]
     hub.router = {"data": []}
     item = (await hub.service().discover())["items"][0]
-    assert item["compatibility"] == "UNSUPPORTED"
+    # No local audio runtime and no allowlist entry: discovery only.
+    assert item["compatibility"] == "LOCAL CANDIDATE"
+    assert item["audio_task"] is True
+    assert item["executable_audio"] is False
     assert item["hosted_ready"] is False
+    assert item["audio_hosted_ready"] is False
 
 
 # --------------------------------- caching ----------------------------------

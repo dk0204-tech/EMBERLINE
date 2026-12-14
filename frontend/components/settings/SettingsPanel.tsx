@@ -13,6 +13,7 @@ import { useSettings, type QualityChoice } from '@/hooks/useSettings';
 import { TASK_OPTIONS, type TaskId } from '@/lib/orchestration';
 import { api } from '@/lib/api';
 import { LOCAL_MODEL_INFO } from '@/lib/local-inference/model-config';
+import { audioModelOptionLabel, type AudioModelInfo } from '@/lib/audio';
 import type { ModelInfo, ProviderStatus, PublicConfig } from '@/lib/types';
 
 const Ball = dynamic(() => import('@/components/ai/CrystalizedBall'), {
@@ -41,6 +42,7 @@ export function SettingsPanel() {
   const [providers, setProviders] = useState<Record<string, ProviderStatus>>({});
   const [providersBusy, setProvidersBusy] = useState(false);
   const [accountMessage, setAccountMessage] = useState<string | null>(null);
+  const [audioModels, setAudioModels] = useState<AudioModelInfo[]>([]);
 
   const loadProviders = async (refresh = false) => {
     setProvidersBusy(true);
@@ -57,6 +59,7 @@ export function SettingsPanel() {
   useEffect(() => {
     api.publicConfig().then(setConfig).catch(() => undefined);
     api.models().then((data) => setModels(data.models)).catch(() => undefined);
+    api.audioModels().then((data) => setAudioModels(data.models)).catch(() => undefined);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial provider fetch on mount
     void loadProviders();
   }, []);
@@ -82,7 +85,7 @@ export function SettingsPanel() {
 
   const removeAccount = async () => {
     if (!user) return;
-    if (!window.confirm('Delete your account and all conversations, documents and images? This cannot be undone.')) {
+    if (!window.confirm('Delete your account and all conversations, documents, images and saved transcripts? This cannot be undone.')) {
       return;
     }
     setAccountMessage(null);
@@ -120,6 +123,10 @@ export function SettingsPanel() {
   };
 
   const presets = BALL_PRESET_META;
+  const transcriptionModels = audioModels.filter((item) => item.task === 'transcription');
+  const speechModels = audioModels.filter((item) => item.task === 'speech');
+  const defaultSpeech = speechModels.find((item) => item.id === settings.audioDefaultSpeechModel);
+  const voiceOptions = defaultSpeech?.voices ?? [];
 
   return (
     <div className="min-h-[100dvh]">
@@ -416,6 +423,128 @@ export function SettingsPanel() {
             <span className="text-xs text-[var(--muted)]">
               {config ? (config.persistence_enabled ? 'Cloud storage on' : 'Guest mode') : 'Checking…'}
             </span>
+          </div>
+        </section>
+
+        <section className="settings-section" aria-labelledby="audio-title">
+          <h2 id="audio-title">Voice &amp; audio</h2>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Send transcript automatically</p>
+              <p>
+                Off by default. When off, a transcript is inserted into the composer for review and
+                you choose when to send it. Audio itself is never sent to a text-only model.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="toggle"
+              data-on={settings.audioAutoSendTranscript}
+              aria-pressed={settings.audioAutoSendTranscript}
+              aria-label="Toggle automatic transcript sending"
+              onClick={() => update({ audioAutoSendTranscript: !settings.audioAutoSendTranscript })}
+            />
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Save transcripts by default</p>
+              <p>
+                Off by default. Audio is never stored. When on and signed in, transcription requests
+                opt into saving the transcript text with your account. You can delete saved
+                transcripts from the Audio workspace.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="toggle"
+              data-on={settings.audioRetainTranscripts}
+              aria-pressed={settings.audioRetainTranscripts}
+              aria-label="Toggle transcript retention default"
+              onClick={() => update({ audioRetainTranscripts: !settings.audioRetainTranscripts })}
+            />
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Default transcription model</p>
+              <p>Used to preselect a model in the Audio workspace. Manual selection always wins.</p>
+            </div>
+            <select
+              className="input !w-auto min-w-[13rem]"
+              value={settings.audioDefaultTranscriptionModel}
+              onChange={(event) => update({ audioDefaultTranscriptionModel: event.target.value })}
+              aria-label="Default transcription model"
+            >
+              <option value="">First available</option>
+              {transcriptionModels.map((item) => (
+                <option key={item.id} value={item.id} disabled={!item.available}>
+                  {audioModelOptionLabel(item)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Default speech model</p>
+              <p>Used by the Speak workspace and the optional chat read-aloud action.</p>
+            </div>
+            <select
+              className="input !w-auto min-w-[13rem]"
+              value={settings.audioDefaultSpeechModel}
+              onChange={(event) =>
+                update({ audioDefaultSpeechModel: event.target.value, audioDefaultVoice: '' })
+              }
+              aria-label="Default speech model"
+            >
+              <option value="">First available</option>
+              {speechModels.map((item) => (
+                <option key={item.id} value={item.id} disabled={!item.available}>
+                  {audioModelOptionLabel(item)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Default voice</p>
+              <p>Only voices documented or returned by the selected provider are listed.</p>
+            </div>
+            <select
+              className="input !w-auto min-w-[13rem]"
+              value={settings.audioDefaultVoice}
+              onChange={(event) => update({ audioDefaultVoice: event.target.value })}
+              aria-label="Default voice"
+              disabled={voiceOptions.length === 0}
+            >
+              <option value="">First available</option>
+              {voiceOptions.map((voice) => (
+                <option key={voice.id} value={voice.id}>
+                  {voice.label}
+                  {voice.language ? ` · ${voice.language}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="settings-row">
+            <div>
+              <p className="label m-0">Audio execution preference</p>
+              <p>
+                Preferences can exclude a model. No local audio runtime ships in this release, so
+                local-only leaves hosted audio ineligible instead of substituting one.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(['balanced', 'hosted', 'local-only', 'privacy-first'] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className="chip capitalize"
+                  data-active={settings.audioExecutionPreference === value}
+                  onClick={() => update({ audioExecutionPreference: value })}
+                >
+                  {value}
+                </button>
+              ))}
+            </div>
           </div>
         </section>
 

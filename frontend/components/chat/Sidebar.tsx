@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import {
+  AudioLines,
   Boxes,
   Check,
   Image as ImageIcon,
@@ -176,6 +177,10 @@ export function Sidebar({
           <Link href="/images" className="side-link">
             <ImageIcon size={15} />
             Image Studio
+          </Link>
+          <Link href="/audio" className="side-link">
+            <AudioLines size={15} />
+            Audio
           </Link>
           <Link href="/settings" className="side-link">
             <Settings size={15} />

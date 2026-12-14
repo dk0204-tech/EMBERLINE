@@ -21,6 +21,7 @@ import {
   isLocalModelId,
   restoreModelId,
 } from '@/lib/local-inference/model-config';
+import type { AudioModelInfo } from '@/lib/audio';
 import { disposeLocalModelClient } from '@/lib/local-inference/local-model-client';
 import {
   installedModelInfos,
@@ -126,8 +127,13 @@ export function ChatWorkspace() {
   const [orchestrationTouched, setOrchestrationTouched] = useState(false);
   const [deviceCapabilities, setDeviceCapabilities] = useState<DeviceCapabilities | null>(null);
   const [autoNotice, setAutoNotice] = useState<string | null>(null);
+  const [audioModels, setAudioModels] = useState<AudioModelInfo[]>([]);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
+  const [speechNotice, setSpeechNotice] = useState<string | null>(null);
   const orchestrationTaskRef = useRef<TaskId>(DEFAULT_TASK);
   const manualModelRef = useRef<string | null>(null);
+  const speechAudioRef = useRef<HTMLAudioElement | null>(null);
+  const speechUrlRef = useRef<string | null>(null);
   const [userManuallyChoseModel, setUserManuallyChoseModel] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const guestRef = useRef<GuestConversation[]>([]);
@@ -144,11 +150,59 @@ export function ChatWorkspace() {
     return [...cloud, ...local];
   }, [models, localInstalls]);
 
+  const transcriptionModel = useMemo(() => {
+    const available = audioModels.filter((item) => item.task === 'transcription' && item.available);
+    return (
+      available.find((item) => item.id === settings.audioDefaultTranscriptionModel) ??
+      available[0] ??
+      null
+    );
+  }, [audioModels, settings.audioDefaultTranscriptionModel]);
+
+  const speechModel = useMemo(() => {
+    const available = audioModels.filter((item) => item.task === 'speech' && item.available);
+    return (
+      available.find((item) => item.id === settings.audioDefaultSpeechModel) ??
+      available[0] ??
+      null
+    );
+  }, [audioModels, settings.audioDefaultSpeechModel]);
+
   // Leaving local mode frees the worker and any GPU memory. The downloaded
   // weights stay in the browser cache for the next visit.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- read device-local installs after mount
     setLocalInstalls(loadInstalls());
+    try {
+      const draft = window.sessionStorage.getItem('emberline.audioDraft');
+      if (draft) {
+        window.sessionStorage.removeItem('emberline.audioDraft');
+        setPromptSeed(draft);
+      }
+    } catch {
+      /* storage can be blocked */
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .audioModels()
+      .then((data) => {
+        if (active) setAudioModels(data.models);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      speechAudioRef.current?.pause();
+      if (speechUrlRef.current) URL.revokeObjectURL(speechUrlRef.current);
+      speechUrlRef.current = null;
+    };
   }, []);
 
   useEffect(() => {
@@ -402,6 +456,87 @@ export function ChatWorkspace() {
       settings.orchestrationExecutionPreference,
       settings.orchestrationManualOverride,
       settings.orchestrationRecommendationOnly,
+    ],
+  );
+
+  const handleTranscribeForChat = useCallback(
+    async (file: Blob, filename: string): Promise<string> => {
+      if (!transcriptionModel) {
+        throw new Error('No hosted transcription model is configured. Add an audio provider key.');
+      }
+      const result = await api.transcribeAudio(
+        file,
+        { filename, model: transcriptionModel.id, persist: false },
+        token,
+      );
+      return result.text;
+    },
+    [token, transcriptionModel],
+  );
+
+  const stopSpeaking = useCallback(() => {
+    speechAudioRef.current?.pause();
+    speechAudioRef.current = null;
+    if (speechUrlRef.current) URL.revokeObjectURL(speechUrlRef.current);
+    speechUrlRef.current = null;
+    setSpeakingId(null);
+  }, []);
+
+  const speak = useCallback(
+    async (text: string, messageId: string) => {
+      if (speakingId === messageId) {
+        stopSpeaking();
+        return;
+      }
+      if (!speechModel) {
+        setSpeechNotice('No hosted speech model is configured on this server.');
+        return;
+      }
+      const voice =
+        speechModel.voices.find((item) => item.id === settings.audioDefaultVoice)?.id ??
+        speechModel.voices[0]?.id;
+      const language = speechModel.languages.includes('en')
+        ? 'en'
+        : speechModel.languages[0] ?? null;
+      setSpeechNotice(null);
+      setSpeakingId(messageId);
+      try {
+        const result = await api.synthesizeSpeech(
+          {
+            text: text.slice(0, speechModel.max_text_chars ?? 8000),
+            model: speechModel.id,
+            voice: voice ?? null,
+            language,
+            output_format: 'wav',
+          },
+          token,
+        );
+        stopSpeaking();
+        const url = URL.createObjectURL(result.blob);
+        speechUrlRef.current = url;
+        const audio = new Audio(url);
+        speechAudioRef.current = audio;
+        audio.onended = stopSpeaking;
+        audio.onerror = () => {
+          setSpeechNotice('The generated audio could not be played.');
+          stopSpeaking();
+        };
+        setSpeakingId(messageId);
+        await audio.play().catch(() => {
+          setSpeechNotice('The browser blocked audio playback. Use the Audio workspace player.');
+          stopSpeaking();
+        });
+      } catch (cause) {
+        setSpeechNotice((cause as Error).message);
+        setSpeakingId(null);
+      }
+    },
+    [
+      settings.audioDefaultVoice,
+      speechModel,
+      speakingId,
+      stopSpeaking,
+      token,
     ],
   );
 
@@ -694,6 +829,9 @@ export function ChatWorkspace() {
                     message={message}
                     isStreaming={chat.streaming && message.id === lastAssistantId}
                     canRegenerate={message.id === lastAssistantId && !!model}
+                    canSpeak={Boolean(speechModel)}
+                    isSpeaking={speakingId === message.id}
+                    onSpeak={() => void speak(message.content, message.id)}
                     onEdit={chat.editAndResend}
                     onRegenerate={chat.regenerate}
                   />
@@ -764,7 +902,20 @@ export function ChatWorkspace() {
             localState={chat.local}
             draft={promptSeed}
             onDraftUsed={() => setPromptSeed(null)}
+            voice={{
+              enabled: Boolean(transcriptionModel),
+              modelLabel: transcriptionModel?.label ?? null,
+              maxSeconds: transcriptionModel?.max_duration_seconds ?? 600,
+              maxMb: transcriptionModel?.max_upload_mb ?? 25,
+              autoSend: settings.audioAutoSendTranscript,
+              onTranscribe: handleTranscribeForChat,
+            }}
           />
+          {speechNotice ? (
+            <p className="audio-error audio-chat-notice" role="alert">
+              {speechNotice}
+            </p>
+          ) : null}
         </div>
       </div>
 

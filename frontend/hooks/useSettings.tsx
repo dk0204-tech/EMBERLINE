@@ -21,6 +21,9 @@ export type OrchestrationCostPreference =
   | 'balanced'
   | 'manual';
 
+export type AudioExecutionPreference = 'balanced' | 'hosted' | 'local-only' | 'privacy-first';
+export type AudioCostPreference = 'balanced' | 'lowest' | 'fastest';
+
 export interface AppSettings {
   preset: BallPreset;
   quality: QualityChoice;
@@ -36,6 +39,14 @@ export interface AppSettings {
   orchestrationDefaultTask: string; // TaskId, kept stringly to avoid a lib cycle in this hook
   /** Manual selection always wins when true (the default). */
   orchestrationManualOverride: boolean;
+  /** Phase 9 audio. Transcripts are not stored by default. */
+  audioAutoSendTranscript: boolean;
+  audioRetainTranscripts: boolean;
+  audioDefaultTranscriptionModel: string;
+  audioDefaultSpeechModel: string;
+  audioDefaultVoice: string;
+  audioExecutionPreference: AudioExecutionPreference;
+  audioCostPreference: AudioCostPreference;
 }
 
 const DEFAULTS: AppSettings = {
@@ -50,6 +61,13 @@ const DEFAULTS: AppSettings = {
   orchestrationCostPreference: 'balanced',
   orchestrationDefaultTask: 'general',
   orchestrationManualOverride: true,
+  audioAutoSendTranscript: false,
+  audioRetainTranscripts: false,
+  audioDefaultTranscriptionModel: '',
+  audioDefaultSpeechModel: '',
+  audioDefaultVoice: '',
+  audioExecutionPreference: 'balanced',
+  audioCostPreference: 'balanced',
 };
 
 interface SettingsContextValue {

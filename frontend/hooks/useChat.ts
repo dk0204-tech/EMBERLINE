@@ -4,12 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, streamChat } from '@/lib/api';
 import { newId } from '@/lib/guest-store';
 import {
-  LOCAL_MODEL_DISPLAY_NAME,
   LOCAL_MODEL_PROVIDER,
   buildLocalMessages,
   deviceLabel,
   isLocalModelId,
 } from '@/lib/local-inference/model-config';
+import { specForModelId } from '@/lib/local-inference/inventory';
 import { streamLocalChat } from '@/lib/local-inference/local-model-client';
 import { LOCAL_IDLE_STATE, type LocalState } from '@/lib/local-inference/types';
 import type { ChatMessage, ImageAttachment, SourceRef } from '@/lib/types';
@@ -75,6 +75,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
       abortRef.current = controller;
       documentIdsRef.current = documentIds;
       const isLocalRequest = isLocalModelId(model);
+      const localSpec = isLocalRequest ? specForModelId(model) : null;
       localRunRef.current = isLocalRequest;
       setStreaming(true);
       setError(null);
@@ -91,11 +92,25 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
 
       if (isLocalRequest) {
         // Local mode never calls the Render chat endpoint.
+        if (!localSpec) {
+          const message =
+            'This local model is not installed. Open Local Models to install it, or choose another model.';
+          setError(message);
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === assistantId ? { ...item, error: message } : item,
+            ),
+          );
+          setStreaming(false);
+          return;
+        }
         if (documentIds.length > 0) {
           setWarning('The local model is text-only. Document text was not sent to it.');
         }
         const result = await streamLocalChat({
           messages: buildLocalMessages(history),
+          model: localSpec,
+          maxNewTokens: localSpec.maxNewTokens,
           signal: controller.signal,
           onState: (state) => {
             if (runRef.current === runId) setLocalState(state);
@@ -109,7 +124,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
                   ? {
                       ...message,
                       content: message.content + text,
-                      model: LOCAL_MODEL_DISPLAY_NAME,
+                      model: localSpec.displayName,
                       provider: LOCAL_MODEL_PROVIDER,
                     }
                   : message,
@@ -119,7 +134,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
         });
 
         if (runRef.current !== runId) return;
-        finalModel = LOCAL_MODEL_DISPLAY_NAME;
+        finalModel = localSpec.displayName;
         finalProvider = LOCAL_MODEL_PROVIDER;
         if (result.error) {
           setError(result.error);

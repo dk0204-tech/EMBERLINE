@@ -1,5 +1,5 @@
 import type { ChatMessage, ModelInfo } from '../types';
-import type { LocalChatTurn, LocalDevice, LocalState } from './types';
+import type { LocalChatTurn, LocalDevice, LocalModelSpec, LocalState } from './types';
 
 /**
  * Optional browser-local model. The id is namespaced so it can never collide
@@ -37,6 +37,17 @@ export const LOCAL_MODEL_LIMITS = {
   contextWindow: 4096,
 } as const;
 
+export const LOCAL_MODEL_SPEC: LocalModelSpec = {
+  id: LOCAL_MODEL_ID,
+  repo: LOCAL_MODEL_REPO,
+  // Legacy Qwen path keeps its existing behavior; managed installs always pin a SHA.
+  revision: '',
+  quantization: LOCAL_MODEL_DTYPES.wasm,
+  displayName: LOCAL_MODEL_DISPLAY_NAME,
+  contextWindow: LOCAL_MODEL_LIMITS.contextWindow,
+  maxNewTokens: LOCAL_MODEL_LIMITS.maxNewTokens,
+};
+
 export const LOCAL_MODEL_SYSTEM_PROMPT =
   'You are Emberline, a concise and practical assistant. Answer in Markdown. ' +
   'Be direct, keep answers short unless the user asks for detail, and say when you are unsure.';
@@ -57,7 +68,7 @@ export const LOCAL_MODEL_INFO: ModelInfo = {
 };
 
 export function isLocalModelId(id: string | null | undefined): boolean {
-  return id === LOCAL_MODEL_ID;
+  return Boolean(id && id.startsWith('local:'));
 }
 
 /** Return a stored conversation model only when the current list offers it. */

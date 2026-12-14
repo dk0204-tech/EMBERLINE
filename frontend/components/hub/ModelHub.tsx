@@ -370,6 +370,9 @@ export function ModelHub() {
           </span>
         </div>
         <nav className="flex items-center gap-1 text-xs text-[var(--muted)]">
+          <Link href="/models/local" className="btn-ghost !px-3 !py-1.5 !text-[0.7rem]">
+            Local models
+          </Link>
           <Link href="/chat" className="btn-ghost !px-3 !py-1.5 !text-[0.7rem] max-[460px]:!hidden">
             Workspace
           </Link>

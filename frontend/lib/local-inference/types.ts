@@ -8,6 +8,33 @@
 
 export type LocalDevice = 'webgpu' | 'wasm';
 
+/** An installed model pinned to one immutable ONNX revision. */
+export interface LocalModelSpec {
+  id: string;
+  repo: string;
+  revision: string;
+  quantization: string;
+  displayName: string;
+  contextWindow: number;
+  maxNewTokens: number;
+  architecture?: string | null;
+}
+
+export interface LocalInstallProgress {
+  requestId: string;
+  progress: number;
+  file?: string;
+  loaded?: number;
+  total?: number;
+  status: 'initiate' | 'download' | 'progress' | 'done';
+}
+
+export interface LocalInstallResult {
+  device: LocalDevice;
+  bytes: number;
+  revision: string;
+}
+
 export type LocalStatus =
   | 'idle'
   | 'detecting'
@@ -44,13 +71,14 @@ export interface LocalChatTurn {
 
 /** Messages from the UI thread to the worker. */
 export type WorkerInMessage =
-  | { type: 'init' }
+  | { type: 'init'; model?: LocalModelSpec }
   | {
       type: 'generate';
       requestId: string;
       messages: LocalChatTurn[];
       maxNewTokens: number;
       temperature: number;
+      model?: LocalModelSpec;
     }
   | { type: 'cancel'; requestId: string }
   | { type: 'dispose' };

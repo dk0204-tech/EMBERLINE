@@ -5,6 +5,7 @@
 Emberline uses real hosted inference through independent providers: xAI (Grok), Google Gemini, Groq and optionally Hugging Face Inference Providers. Answers stream from a real model, OCR runs on a real Tesseract engine, and Image Studio returns actual generated JPEGs. There are no simulated responses and no placeholder images.
 
 - Model Hub: search, filter and sort public Hugging Face repositories, inspect real metadata, compare provider availability and save models locally
+- Local Models: discover, assess, install and run browser-local ONNX text-generation models with pinned revisions
 - Landing: cinematic amber composition with the CrystalizedBall core, a PlasmaWave atmosphere and a NeonGlyphs signal field
 - Chat: streaming, multi-turn, stop, regenerate, edit, attachments, markdown, highlighted code
 - Vision: send an image to a multimodal model through the backend
@@ -70,6 +71,7 @@ backend/ (FastAPI in Docker on Render, Tesseract installed)
    ├── xAI / Gemini / Groq / Hugging Face streaming providers (server keys only)
    ├── Capability router, context planner and durable rate limits
    ├── Hugging Face Model Hub discovery (read-only metadata, separate from execution)
+   ├── Browser-local ONNX model catalogue and pinned-revision installer
    ├── Cloudflare Workers AI image adapter + private Supabase Storage
    ├── OCR, PDF extraction and document retrieval service
    └── Supabase PostgreSQL (SQLAlchemy async + asyncpg)
@@ -87,6 +89,10 @@ backend/ (FastAPI in Docker on Render, Tesseract installed)
 The Hub page at `/models` reads public Hugging Face metadata. It is not the chat model selector and cannot enable inference. `GET /api/v1/models` remains the only executable catalogue. A discovered repository receives one compatibility label: `HOSTED READY`, `LOCAL CANDIDATE`, `DISCOVERABLE`, `UNSUPPORTED`, `GATED` or `UNKNOWN`.
 
 The detail view also shows a lifecycle state: `DISCOVERED`, `HOSTED_READY`, `LOCAL_CANDIDATE`, `CONFIGURATION_REQUIRED`, `CONFIGURED_UNVERIFIED`, `MODEL_VERIFIED`, `INFERENCE_VERIFIED` or `UNAVAILABLE`. Provider metadata can reach `MODEL_VERIFIED`. Only an explicit operator command can reach `INFERENCE_VERIFIED`. Hosted models still require `HF_HOSTED_ALLOWED_MODELS`; local candidates are not downloaded or installed. Saved models live in this browser only.
+
+### Browser-local models
+
+The `/models/local` page discovers Hugging Face repositories that ship ONNX weights for Transformers.js text generation. Discovery reads metadata only; weights are never downloaded during search or detail viewing. A model is installable only when it has an immutable 40-character commit SHA, a supported architecture, a tokenizer, a recognised ONNX quantization and the Transformers.js runtime tag. Installations are pinned to that exact revision and run through the existing browser worker with WebGPU or a WASM fallback. Local chat requests never reach the cloud backend. See [EMBERLINE_PHASE_6_REPORT.md](EMBERLINE_PHASE_6_REPORT.md).
 
 To make one approved hosted inference check (it may incur charges, and it never retries):
 
@@ -114,11 +120,12 @@ Set `HF_INFERENCE_VERIFICATION_FILE` to a writable path to show the timestamp in
 ```text
 .
 ├── frontend/
-│   ├── app/                 page.tsx, chat/, images/, models/, settings/, privacy/
+│   ├── app/                 page.tsx, chat/, images/, models/, models/local/, settings/, privacy/
 │   ├── components/
 │   │   ├── ai/              CrystalizedBall, DitherVeil, GlassSurface, NeonGlyphs, PlasmaWave + CSS
 │   │   ├── chat/            workspace, composer, sidebar, messages, OCR panel
 │   │   ├── hub/             Model Hub search, cards, detail panel
+│   │   ├── local/           Local model discovery, install and storage UI
 │   │   ├── image-studio/
 │   │   ├── landing/
 │   │   ├── settings/

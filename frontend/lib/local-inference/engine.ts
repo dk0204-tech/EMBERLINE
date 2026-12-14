@@ -2,6 +2,7 @@ import type {
   DownloadProgress,
   LocalChatTurn,
   LocalDevice,
+  LocalModelSpec,
   WorkerInMessage,
   WorkerOutMessage,
 } from './types';
@@ -17,6 +18,7 @@ export interface LocalCancelToken {
 
 export interface LocalRunner {
   device: LocalDevice;
+  modelKey?: string;
   generate(
     messages: LocalChatTurn[],
     options: {
@@ -32,7 +34,13 @@ export interface LocalRunner {
 export interface LocalRunnerConfig {
   device: LocalDevice;
   dtype: string;
+  model?: LocalModelSpec;
   onProgress: (progress: DownloadProgress) => void;
+}
+
+function modelKey(model?: LocalModelSpec): string | null {
+  if (!model) return null;
+  return `${model.repo}@${model.revision}#${model.quantization}`;
 }
 
 export interface LocalEngineDeps {
@@ -62,14 +70,24 @@ function errorText(error: unknown): string {
 export function createLocalEngine(deps: LocalEngineDeps): LocalEngine {
   let runner: LocalRunner | null = null;
   let device: LocalDevice | null = null;
+  let loadedKey: string | null = null;
   let initPromise: Promise<LocalRunner | null> | null = null;
   let active: { requestId: string; token: LocalCancelToken; text: string } | null = null;
   const cancelledIds = new Set<string>();
 
-  async function initialize(): Promise<LocalRunner | null> {
-    if (runner) {
+  async function initialize(model?: LocalModelSpec): Promise<LocalRunner | null> {
+    const wantedKey = modelKey(model);
+    if (runner && (wantedKey === null || wantedKey === loadedKey)) {
       deps.emit({ type: 'ready', device: runner.device, cached: true });
       return runner;
+    }
+    // Only one large pipeline may stay in memory. A different pinned model
+    // disposes the previous pipeline before loading the next one.
+    if (runner && wantedKey !== loadedKey) {
+      await runner.dispose?.();
+      runner = null;
+      device = null;
+      loadedKey = null;
     }
     // A second caller waits for the first initialization; it never starts one.
     if (initPromise) return initPromise;
@@ -105,7 +123,8 @@ export function createLocalEngine(deps: LocalEngineDeps): LocalEngine {
         try {
           const loaded = await deps.loadRunner({
             device: candidate,
-            dtype: deps.dtypes[candidate],
+            dtype: model?.quantization ?? deps.dtypes[candidate],
+            model,
             onProgress: (progress) => {
               deps.emit({
                 type: 'progress',
@@ -118,6 +137,7 @@ export function createLocalEngine(deps: LocalEngineDeps): LocalEngine {
           });
           runner = loaded;
           device = candidate;
+          loadedKey = modelKey(model);
           deps.emit({ type: 'ready', device: candidate, cached });
           return loaded;
         } catch (error) {
@@ -161,7 +181,10 @@ export function createLocalEngine(deps: LocalEngineDeps): LocalEngine {
       return;
     }
 
-    const loaded = runner ?? (await initialize());
+    const loaded =
+      runner && (message.model ? runner.modelKey === modelKey(message.model) : true)
+        ? runner
+        : await initialize(message.model);
     if (!loaded) {
       deps.emit({
         type: 'error',
@@ -221,7 +244,7 @@ export function createLocalEngine(deps: LocalEngineDeps): LocalEngine {
 
   function handle(message: WorkerInMessage): void {
     if (message.type === 'init') {
-      void initialize();
+      void initialize(message.model);
       return;
     }
     if (message.type === 'generate') {
@@ -240,6 +263,7 @@ export function createLocalEngine(deps: LocalEngineDeps): LocalEngine {
       void runner?.dispose?.();
       runner = null;
       device = null;
+      loadedKey = null;
       active = null;
       cancelledIds.clear();
     }

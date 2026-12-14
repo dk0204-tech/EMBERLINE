@@ -18,6 +18,7 @@ import {
 } from '@/lib/local-inference/local-model-client';
 import type {
   LocalChatTurn,
+  LocalModelSpec,
   WorkerInMessage,
   WorkerOutMessage,
 } from '@/lib/local-inference/types';
@@ -131,6 +132,69 @@ describe('local engine: initialization', () => {
     engine.handle({ type: 'init' });
     await vi.waitFor(() => expect(out.some((m) => m.type === 'ready')).toBe(true));
     expect(out.find((m) => m.type === 'ready')).toMatchObject({ cached: true });
+  });
+});
+
+describe('local engine: pinned model switching', () => {
+  const specA: LocalModelSpec = {
+    id: 'local:org/A',
+    repo: 'org/A',
+    revision: 'a'.repeat(40),
+    quantization: 'q4',
+    displayName: 'A',
+    contextWindow: 4096,
+    maxNewTokens: 32,
+  };
+  const specB: LocalModelSpec = { ...specA, id: 'local:org/B', repo: 'org/B', revision: 'b'.repeat(40) };
+
+  it('disposes the previous pipeline before loading another model', async () => {
+    const loaded: string[] = [];
+    let disposed = 0;
+    const { engine, out } = harness({
+      loadRunner: async (config) => {
+        const repo = config.model?.repo ?? 'default';
+        loaded.push(repo);
+        return {
+          device: config.device,
+          modelKey: `${repo}@${config.model?.revision}#${config.model?.quantization}`,
+          async generate(_messages, options) {
+            options.onToken('ok');
+            return 'ok';
+          },
+          dispose() {
+            disposed += 1;
+          },
+        };
+      },
+    });
+    engine.handle({ type: 'generate', requestId: 'a', messages: TURNS, maxNewTokens: 8, temperature: 0.7, model: specA });
+    await vi.waitFor(() => expect(out.filter((m) => m.type === 'done')).toHaveLength(1));
+    engine.handle({ type: 'generate', requestId: 'b', messages: TURNS, maxNewTokens: 8, temperature: 0.7, model: specB });
+    await vi.waitFor(() => expect(out.filter((m) => m.type === 'done')).toHaveLength(2));
+    expect(loaded).toEqual(['org/A', 'org/B']);
+    expect(disposed).toBe(1);
+  });
+
+  it('reuses the pipeline for the same pinned model', async () => {
+    const loaded: string[] = [];
+    const { engine, out } = harness({
+      loadRunner: async (config) => {
+        loaded.push(config.model?.repo ?? 'default');
+        return {
+          device: config.device,
+          modelKey: `${config.model?.repo}@${config.model?.revision}#${config.model?.quantization}`,
+          async generate(_messages, options) {
+            options.onToken('ok');
+            return 'ok';
+          },
+        };
+      },
+    });
+    engine.handle({ type: 'generate', requestId: '1', messages: TURNS, maxNewTokens: 8, temperature: 0.7, model: specA });
+    await vi.waitFor(() => expect(out.filter((m) => m.type === 'done')).toHaveLength(1));
+    engine.handle({ type: 'generate', requestId: '2', messages: TURNS, maxNewTokens: 8, temperature: 0.7, model: { ...specA } });
+    await vi.waitFor(() => expect(out.filter((m) => m.type === 'done')).toHaveLength(2));
+    expect(loaded).toEqual(['org/A']);
   });
 });
 

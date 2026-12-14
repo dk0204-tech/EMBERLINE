@@ -22,6 +22,13 @@ import {
 } from '@/lib/local-inference/model-config';
 import { disposeLocalModelClient } from '@/lib/local-inference/local-model-client';
 import {
+  installedModelInfos,
+  loadInstalls,
+  saveInstalls,
+  touchInstall,
+  type LocalInstall,
+} from '@/lib/local-inference/inventory';
+import {
   deriveTitle,
   loadConversations,
   newId,
@@ -98,22 +105,33 @@ export function ChatWorkspace() {
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
+  const [localInstalls, setLocalInstalls] = useState<LocalInstall[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const guestRef = useRef<GuestConversation[]>([]);
 
   const remoteHistory = Boolean(token && config?.persistence_enabled);
   const localMode = isLocalModelId(model);
 
-  // The local model is appended to the backend model registry, never replaces it.
-  const modelOptions = useMemo(
-    () => (models.some((item) => item.id === LOCAL_MODEL_ID) ? models : [...models, LOCAL_MODEL_INFO]),
-    [models],
-  );
+  // The legacy Qwen model and installed browser models are appended to the
+  // backend registry, never replace it.
+  const modelOptions = useMemo(() => {
+    const installed = installedModelInfos(localInstalls);
+    const local = [LOCAL_MODEL_INFO, ...installed];
+    const cloud = models.filter((item) => !local.some((entry) => entry.id === item.id));
+    return [...cloud, ...local];
+  }, [models, localInstalls]);
 
   // Leaving local mode frees the worker and any GPU memory. The downloaded
   // weights stay in the browser cache for the next visit.
   useEffect(() => {
-    if (!isLocalModelId(model)) disposeLocalModelClient();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read device-local installs after mount
+    setLocalInstalls(loadInstalls());
+  }, []);
+
+  useEffect(() => {
+    // A model switch frees the previous local pipeline and GPU memory. The
+    // downloaded weights stay in the browser cache for the next use.
+    disposeLocalModelClient();
   }, [model]);
 
   const refreshGuest = useCallback((next: GuestConversation[]) => {
@@ -548,7 +566,14 @@ export function ChatWorkspace() {
             onModelChange={(id) => {
               setModel(id);
               setLocalNotice(null);
-              if (isLocalModelId(id)) setDocuments([]);
+              if (isLocalModelId(id)) {
+                setDocuments([]);
+                if (id !== LOCAL_MODEL_ID) {
+                  const next = touchInstall(loadInstalls(), id, null);
+                  saveInstalls(next);
+                  setLocalInstalls(next);
+                }
+              }
             }}
             onOpenDocuments={() => setDocumentOpen(true)}
             disabled={!model}

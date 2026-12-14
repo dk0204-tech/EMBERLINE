@@ -129,6 +129,28 @@ The operator command `backend/scripts/verify_hosted_model.py` is opt-in and neve
 
 The Model Hub detail view exposes a copyable `HF_HOSTED_ENABLED` / `HF_HOSTED_ALLOWED_MODELS` snippet when configuration is required. The optional provider pin comes from validated Hub metadata. The snippet never contains `HF_TOKEN`.
 
+### Browser-local ONNX models (Phase 6)
+
+A separate catalogue, `LocalModelCatalogue` (`backend/app/services/local_catalogue.py`), serves `GET /api/v1/local-models` and `GET /api/v1/local-models/{model_id}`. It reads only public Hugging Face metadata and repository file trees. It never downloads weights, runs remote code or starts inference.
+
+A model is `LOCAL_READY` and installable only when all of these hold:
+
+- repository is not gated;
+- a full 40-character commit SHA is present;
+- the file tree is readable;
+- no custom Python code or `auto_map` is required;
+- the architecture or model type is in the verified Transformers.js set;
+- the pipeline task is text-generation or text2text-generation;
+- `config.json` is present and readable;
+- tokenizer files are present;
+- at least one ONNX file with a recognised quantization is present;
+- the quantization has a confirmed runtime dtype;
+- the repository declares the Transformers.js runtime.
+
+Otherwise the model is reported as `LOCAL_COMPATIBLE`, `LOCAL_CANDIDATE`, `UNSUPPORTED`, `GATED` or `UNKNOWN`. Parameter count is never used as the compatibility rule.
+
+The frontend installs a chosen quantization by its pinned revision using `https://huggingface.co/{repo}/resolve/{revision}/{path}`. The install worker downloads and caches the files; the inventory stores the pinned revision, quantization, required files, artifacts and timestamps in browser `localStorage`. The existing Transformers.js worker loads the installed model by revision, selects WebGPU or WASM from an actual adapter check, streams tokens, supports cancellation and disposes pipelines. Local chat requests stay in the browser and never reach the cloud backend.
+
 ### Caching and failure behaviour
 
 - Results and details share a bounded in-process LRU cache, default TTL 300 seconds.

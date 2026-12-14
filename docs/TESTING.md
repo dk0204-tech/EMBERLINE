@@ -22,6 +22,7 @@ Coverage:
 | Hugging Face mapping, discovery, streaming, errors | `tests/test_huggingface.py` |
 | Model Hub search, filters, pagination, detail, cache, outages, limits | `tests/test_model_hub.py` |
 | Model lifecycle, activation, inference records, readiness | `tests/test_phase5_activation.py` |
+| Browser-local ONNX catalogue, compatibility, revisions, artifacts | `tests/test_local_catalogue.py` |
 | SSE chat, stop, persistence | `tests/test_chat.py`, `tests/test_streaming.py` |
 | Context trimming and notice | `tests/test_context.py` |
 | Upload signatures, limits, PDF/TXT/DOCX, OCR errors | `tests/test_ocr.py`, `tests/test_upload.py` |
@@ -132,6 +133,27 @@ Confirm real IDs, non-invented counts, a working `next_cursor` when more results
 5. Stopping the backend's network access shows a discovery error, while chat and the model selector still load.
 
 Record the label counts from the pages you actually read as a sample, not as the size of the whole Hub. Metadata presence is not inference verification.
+
+## Browser-local model check
+
+The local catalogue tests mock HTTP. To check real discovery without downloading weights:
+
+```bash
+curl -s "http://127.0.0.1:8000/api/v1/local-models?sort=downloads&limit=5"
+curl -s "http://127.0.0.1:8000/api/v1/local-models/org/model"
+```
+
+Confirm that only repositories with ONNX weights appear, that `installable` is true only for `LOCAL_READY` models with a 40-character SHA, and that no weight file is fetched by these calls. Then confirm in the browser:
+
+1. `/models/local` shows the hardware panel and states that estimates are approximate.
+2. WebGPU is reported unavailable when `navigator.gpu.requestAdapter()` returns null.
+3. A model whose estimated size exceeds the conservative budget cannot be installed.
+4. Installing a model shows progress and pins the exact revision.
+5. Cancelling an install leaves no installed record.
+6. Removing a model clears only its cache entries.
+7. A local chat request never reaches `/api/v1/chat`.
+
+No model weights are downloaded by automated tests.
 
 ## Hosted inference verification
 

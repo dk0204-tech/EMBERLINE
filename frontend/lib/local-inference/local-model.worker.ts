@@ -9,11 +9,10 @@ import { createLocalEngine } from './engine';
 import type { LocalRunner } from './engine';
 import {
   LOCAL_MODEL_DTYPES,
-  LOCAL_MODEL_REPO,
   detectWebGPU,
   isModelCached,
 } from './model-config';
-import type { DownloadProgress, LocalDevice, WorkerInMessage } from './types';
+import type { DownloadProgress, LocalDevice, LocalModelSpec, WorkerInMessage } from './types';
 
 interface TextGenerator {
   (input: unknown, options: Record<string, unknown>): Promise<unknown>;
@@ -78,17 +77,21 @@ function extractText(output: unknown): string {
 async function loadRunner(config: {
   device: LocalDevice;
   dtype: string;
+  model?: LocalModelSpec;
   onProgress: (progress: DownloadProgress) => void;
 }): Promise<LocalRunner> {
+  if (!config.model) throw new Error('No local model revision was provided.');
   const library = await loadTransformers();
-  const generator = (await library.pipeline('text-generation', LOCAL_MODEL_REPO, {
+  const generator = (await library.pipeline('text-generation', config.model.repo, {
     device: config.device,
     dtype: config.dtype,
+    ...(config.model.revision ? { revision: config.model.revision } : {}),
     progress_callback: (report: DownloadProgress) => config.onProgress(report),
   })) as TextGenerator;
 
   return {
     device: config.device,
+    modelKey: `${config.model.repo}@${config.model.revision}#${config.model.quantization}`,
     async generate(messages, options) {
       let streamed = '';
       const stopCriteria = library.InterruptableStoppingCriteria
@@ -106,8 +109,21 @@ async function loadRunner(config: {
         },
       });
 
-      // A chat array makes the pipeline apply the model's chat template.
-      const output = await generator(messages, {
+      // A chat array makes the pipeline apply the model's chat template when one
+      // exists. Base models without a template need a plain text prompt, otherwise
+      // transformers.js throws "tokenizer.chat_template is not set".
+      const tokenizer = (generator.tokenizer ?? null) as { chat_template?: unknown } | null;
+      const hasChatTemplate = Boolean(tokenizer?.chat_template);
+      const input = hasChatTemplate
+        ? messages
+        : messages
+            .map((turn) => {
+              if (turn.role === 'assistant') return `Assistant: ${turn.content}`;
+              if (turn.role === 'system') return turn.content;
+              return `User: ${turn.content}`;
+            })
+            .join('\n') + '\nAssistant:';
+      const output = await generator(input, {
         max_new_tokens: options.maxNewTokens,
         do_sample: options.temperature > 0,
         temperature: Math.max(options.temperature, 0.01),

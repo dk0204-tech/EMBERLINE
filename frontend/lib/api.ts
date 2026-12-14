@@ -5,6 +5,12 @@ import {
   type HubQuery,
   type HubSearchResponse,
 } from './hub';
+import {
+  localModelPath,
+  type LocalCatalogueResponse,
+  type LocalModelDetailResponse,
+  type LocalQuery,
+} from './local-models';
 import type {
   ApiErrorBody,
   ChatMessage,
@@ -82,6 +88,19 @@ export const api = {
     ),
   discoverModel: (modelId: string) =>
     request<HubDetailResponse>(modelPagePath(modelId)),
+  localModels: (query: LocalQuery = {}) => {
+    const params = new URLSearchParams();
+    if (query.q?.trim()) params.set('q', query.q.trim());
+    if (query.architecture) params.set('architecture', query.architecture);
+    if (query.quantization) params.set('quantization', query.quantization);
+    if (query.compatibility) params.set('compatibility', query.compatibility);
+    if (query.maxSizeMb) params.set('max_size_mb', String(query.maxSizeMb));
+    if (query.sort) params.set('sort', query.sort);
+    params.set('limit', String(query.limit ?? 12));
+    return request<LocalCatalogueResponse>(`/api/v1/local-models?${params.toString()}`);
+  },
+  localModel: (modelId: string) =>
+    request<LocalModelDetailResponse>(localModelPath(modelId)),
   ocr: (file: File, token?: string | null) => {
     const form = new FormData();
     form.append('file', file);

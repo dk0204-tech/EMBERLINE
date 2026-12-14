@@ -12,6 +12,7 @@ from app.core.config import Settings, get_settings  # noqa: E402
 from app.main import app  # noqa: E402
 from app.providers.images import ImageProvider  # noqa: E402
 from app.providers.router import ModelRouter  # noqa: E402
+from app.services.local_catalogue import LocalModelCatalogue  # noqa: E402
 from app.services.model_hub import ModelHubService  # noqa: E402
 from app.storage.supabase import SupabaseStorage  # noqa: E402
 
@@ -57,6 +58,7 @@ async def client(settings: Settings) -> AsyncIterator[AsyncClient]:
     app.state.images = ImageProvider(settings)
     app.state.storage = SupabaseStorage(settings)
     app.state.hub = ModelHubService(settings)
+    app.state.local_catalogue = LocalModelCatalogue(settings)
     app.dependency_overrides.clear()
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:

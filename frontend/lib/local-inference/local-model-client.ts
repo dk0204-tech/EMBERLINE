@@ -1,8 +1,9 @@
-import { LOCAL_MODEL_LIMITS, LOCAL_MODEL_PROVIDER } from './model-config';
+import { LOCAL_MODEL_LIMITS, LOCAL_MODEL_PROVIDER, LOCAL_MODEL_SPEC } from './model-config';
 import {
   LOCAL_IDLE_STATE,
   type LocalChatTurn,
   type LocalDevice,
+  type LocalModelSpec,
   type LocalState,
   type LocalStatus,
   type WorkerInMessage,
@@ -173,12 +174,12 @@ export class LocalModelClient {
     }
     if (this.state.ready) return;
     this.setState({ status: 'detecting', message: 'Starting the local model…' });
-    this.post({ type: 'init' });
+    this.post({ type: 'init', model: LOCAL_MODEL_SPEC });
   }
 
   generate(
     messages: LocalChatTurn[],
-    options: { maxNewTokens?: number; temperature?: number } = {},
+    options: { maxNewTokens?: number; temperature?: number; model?: LocalModelSpec } = {},
     handlers: LocalGenerationHandlers = {},
   ): LocalGenerationHandle {
     if (!this.worker) {
@@ -194,6 +195,7 @@ export class LocalModelClient {
       messages,
       maxNewTokens: options.maxNewTokens ?? LOCAL_MODEL_LIMITS.maxNewTokens,
       temperature: options.temperature ?? LOCAL_MODEL_LIMITS.temperature,
+      model: options.model ?? LOCAL_MODEL_SPEC,
     });
     return { requestId, cancel: () => this.cancel(requestId) };
   }
@@ -250,6 +252,7 @@ export async function streamLocalChat(options: {
   messages: LocalChatTurn[];
   maxNewTokens?: number;
   temperature?: number;
+  model?: LocalModelSpec;
   signal?: AbortSignal;
   onState?: (state: LocalState) => void;
   onDelta: (text: string) => void;
@@ -288,7 +291,11 @@ export async function streamLocalChat(options: {
 
     handle = activeClient.generate(
       options.messages,
-      { maxNewTokens: options.maxNewTokens, temperature: options.temperature },
+      {
+        maxNewTokens: options.maxNewTokens,
+        temperature: options.temperature,
+        model: options.model,
+      },
       {
         onDelta: (chunk) => {
           if (settled) return;

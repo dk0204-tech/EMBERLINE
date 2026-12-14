@@ -2,7 +2,7 @@
 
 **A cinematic multimodal AI workspace.** Conversation, image understanding, document intelligence and image creation in one warm, dark interface.
 
-Emberline uses real hosted inference through three independent providers: xAI (Grok), Google Gemini and Groq. Answers stream from a real model, OCR runs on a real Tesseract engine, and Image Studio returns actual generated JPEGs. There are no simulated responses and no placeholder images.
+Emberline uses real hosted inference through independent providers: xAI (Grok), Google Gemini, Groq and optionally Hugging Face Inference Providers. Answers stream from a real model, OCR runs on a real Tesseract engine, and Image Studio returns actual generated JPEGs. There are no simulated responses and no placeholder images.
 
 - Landing: cinematic amber composition with the CrystalizedBall core, a PlasmaWave atmosphere and a NeonGlyphs signal field
 - Chat: streaming, multi-turn, stop, regenerate, edit, attachments, markdown, highlighted code
@@ -39,7 +39,7 @@ More captures and notes are in [`docs/screenshots/`](docs/screenshots/README.md)
 
 | Capability | State |
 | --- | --- |
-| Text inference and streaming | Real provider call (xAI, Gemini or Groq) when a key is configured |
+| Text inference and streaming | Real provider call (xAI, Gemini, Groq or Hugging Face) when a key is configured |
 | Multi-turn context | Real; token-aware trimming keeps the newest turns and reports omissions |
 | Vision | Real multimodal input (base64 image reaches the provider) |
 | Provider routing | Allowlisted, capability-aware; fallback is opt-in and labelled |
@@ -65,7 +65,7 @@ frontend/ (Next.js App Router on Vercel)
    │  JSON + SSE
    ▼
 backend/ (FastAPI in Docker on Render, Tesseract installed)
-   ├── xAI / Gemini / Groq streaming providers (server keys only)
+   ├── xAI / Gemini / Groq / Hugging Face streaming providers (server keys only)
    ├── Capability router, context planner and durable rate limits
    ├── Cloudflare Workers AI image adapter + private Supabase Storage
    ├── OCR, PDF extraction and document retrieval service
@@ -143,6 +143,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 # edit .env: add XAI_API_KEY and/or GEMINI_API_KEY/GROQ_API_KEY,
+# HF_TOKEN with HF_HOSTED_ENABLED=true for hosted Hugging Face models,
 # optionally CLOUDFLARE_*, SUPABASE_* and DATABASE_URL
 uvicorn app.main:app --reload --port 8000
 ```
@@ -200,6 +201,11 @@ Add the Supabase values to both `.env` files and run the migrations in order: `0
 | `GROQ_API_KEY` | optional | Enables Groq models |
 | `GROQ_TEXT_MODEL` | optional | Default `openai/gpt-oss-120b` |
 | `GROQ_VISION_MODEL` | optional | Default `qwen/qwen3.8-27b` |
+| `HF_TOKEN` | optional | Hugging Face token with Inference Providers permission |
+| `HF_HOSTED_ENABLED` | no | Default `false`; must be `true` to enable hosted models |
+| `HF_HOSTED_ALLOWED_MODELS` | optional | Comma-separated `org/model` or `org/model@provider` entries |
+| `HF_HOSTED_DEFAULT_MODEL` | optional | Preferred hosted model when it is the only provider |
+| `HF_HOSTED_REQUEST_TIMEOUT` | no | Default `60` seconds |
 | `CLOUDFLARE_ACCOUNT_ID` | for images | Workers AI account |
 | `CLOUDFLARE_API_TOKEN` | for images | Workers AI token |
 | `CLOUDFLARE_IMAGE_MODEL` | no | default `@cf/black-forest-labs/flux-2-klein-4b` |
@@ -233,6 +239,7 @@ Only `NEXT_PUBLIC_*` values reach the browser, and they contain no secrets.
 | `XAI_API_KEY` | https://console.x.ai |
 | `GEMINI_API_KEY` | https://aistudio.google.com/apikey |
 | `GROQ_API_KEY` | https://console.groq.com/keys |
+| `HF_TOKEN` | https://huggingface.co/settings/tokens (Inference Providers permission) |
 | `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` | Cloudflare dashboard → Workers AI; token needs Workers AI Read |
 | `SUPABASE_*` | Supabase → Project Settings → API |
 | `DATABASE_URL` | Supabase → Project Settings → Database → Session pooler |

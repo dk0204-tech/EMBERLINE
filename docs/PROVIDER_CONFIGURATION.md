@@ -1,6 +1,6 @@
 # Provider configuration
 
-Emberline supports three independent inference providers. **xAI (Grok)** and **Groq** are different companies with different APIs, keys and model IDs. Groq models are not available through xAI, and the reverse is also true.
+Emberline supports independent inference providers. **xAI (Grok)** and **Groq** are different companies with different APIs, keys and model IDs. Groq models are not available through xAI, and the reverse is also true. **Hugging Face Inference Providers** is a separate hosted routing service with its own token, allowlist and billing.
 
 All keys are read only by the backend. Never add them to Vercel, `NEXT_PUBLIC_*`, browser storage, commits or logs.
 
@@ -12,12 +12,13 @@ All keys are read only by the backend. Never add them to Vercel, `NEXT_PUBLIC_*`
 | Google | `GEMINI_API_KEY` | `GEMINI_MODEL` value (default `gemini-3.8-flash`) | same | yes | yes |
 | Groq text | `GROQ_API_KEY` | `groq-text` | `openai/gpt-oss-120b` | no | yes |
 | Groq vision | `GROQ_API_KEY` | `groq-vision` | `qwen/qwen3.8-27b` | yes | yes |
+| Hugging Face | `HF_TOKEN` + `HF_HOSTED_ENABLED` | `hf:<org/model>` | `<org/model>:<provider>` | if the model accepts images | yes |
 
 The catalog is built at request time from configured keys. A provider with no key is listed in the status panel as **Not configured** and its models do not appear in the picker.
 
 ## Default routing order
 
-`GET /api/v1/models` returns only configured models. The default is the first configured model in this order: Gemini, xAI, Groq. Default vision uses the first configured vision-capable model.
+`GET /api/v1/models` returns only configured models. The default is the first configured model in this order: Gemini, xAI, Groq, Hugging Face. Default vision uses the first configured vision-capable model. `HF_HOSTED_DEFAULT_MODEL` orders the hosted models among themselves; it does not move hosted inference ahead of an existing cloud provider.
 
 The user's explicit model choice always wins. An unknown model or a text-only model with an image returns a clear `400`; the router never silently substitutes another model.
 
@@ -69,6 +70,19 @@ The fallback must be configured and support the requested capability. Before swi
 3. The adapter calls `https://api.groq.com/openai/v1/chat/completions` with SSE streaming.
 4. The text and vision models are separate public IDs so the UI never advertises vision on a text-only model.
 5. Groq's free tier has per-minute and per-day limits. A `429` maps to `provider_rate_limited`.
+
+## Hugging Face hosted setup
+
+1. Create a fine-grained token at https://huggingface.co/settings/tokens with the **Make calls to Inference Providers** permission.
+2. Set `HF_TOKEN`, `HF_HOSTED_ENABLED=true` and `HF_HOSTED_ALLOWED_MODELS`.
+3. Allowed entries are `org/model`, or `org/model@provider` to pin one provider. Only these entries are registered; a public Hub model is never assumed to have hosted inference.
+4. The backend reads `inferenceProviderMapping` from the Hub for each entry. A model is registered only when it has a `live` text-generation provider (`conversational`, `text-generation`, `text2text-generation` or `image-text-to-text`), a valid `providerId`, an acceptable licence (not `unknown` or `other`) and is not gated.
+5. Public ids look like `hf:org/model`. The router id is `org/model:provider`, which pins the provider. The provider model id and licence appear in the model metadata but not in the id the client sends.
+6. Requests go to `https://router.huggingface.co/v1/chat/completions`. Streaming uses SSE; cancellation closes the upstream response.
+7. Billing: free accounts get no monthly Inference Providers credit. PRO accounts get a small monthly credit. Extra usage is pay-as-you-go at the provider's rate. Confirm current pricing before enabling.
+8. Error mapping: `401/403` → `provider_auth_failed`; gated model → `hf_model_gated`; `402` or a credit message → `hf_insufficient_credits`; `429` → `provider_rate_limited`; `404` → `model_not_available`; timeout → `hf_timeout`; a broken stream after text → `hf_stream_interrupted`.
+
+Discovery failures never stop the backend. `GET /api/v1/models` reports them under `hosted_discovery.errors`, keyed by model id.
 
 ## Model identifier changes
 

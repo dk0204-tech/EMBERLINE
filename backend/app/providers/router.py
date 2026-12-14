@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 
 from app.core.config import Settings
@@ -8,9 +9,17 @@ from app.core.errors import AppError, ProviderUnavailable
 from app.providers.base import ChatProvider, ModelCapabilities, ModelInfo
 from app.providers.gemini import GeminiProvider
 from app.providers.groq import GroqProvider
+from app.providers.huggingface import (
+    PUBLIC_ID_PREFIX,
+    HostedModel,
+    HuggingFaceProvider,
+    HostedModelCatalog,
+)
 from app.providers.xai import XAIProvider
 
 VISION_TYPES = ("image/png", "image/jpeg", "image/webp")
+
+logger = logging.getLogger("emberline.router")
 
 
 def _gemini_models(settings: Settings) -> list[ModelInfo]:
@@ -85,15 +94,49 @@ def _groq_models(settings: Settings) -> list[ModelInfo]:
     ]
 
 
+def _huggingface_models(
+    settings: Settings, catalog: HostedModelCatalog
+) -> list[tuple[ModelInfo, HostedModel]]:
+    if not settings.hf_hosted_configured:
+        return []
+    pairs: list[tuple[ModelInfo, HostedModel]] = []
+    for hosted in catalog.models():
+        pairs.append(
+            (
+                ModelInfo(
+                    id=hosted.public_id,
+                    label=f"Hugging Face · {hosted.hf_model_id}",
+                    provider="huggingface",
+                    capabilities=ModelCapabilities(
+                        vision=hosted.vision,
+                        image_types=VISION_TYPES if hosted.vision else (),
+                        context_window=hosted.context_window,
+                        max_output_tokens=hosted.max_output_tokens,
+                    ),
+                    description=(
+                        f"Served by {hosted.provider} through Hugging Face Inference Providers "
+                        f"(provider model {hosted.provider_model_id}, licence {hosted.licence})."
+                    ),
+                    free_tier=False,
+                    execution_mode="hosted",
+                ),
+                hosted,
+            )
+        )
+    return pairs
+
+
 class ModelRouter:
     """Allowlisted models only. Never switch provider silently."""
 
     def __init__(self, settings: Settings):
         self.settings = settings
+        self.hf_catalog = HostedModelCatalog()
         self.providers: dict[str, ChatProvider] = {
             "xai": XAIProvider(settings),
             "gemini": GeminiProvider(settings),
             "groq": GroqProvider(settings),
+            "huggingface": HuggingFaceProvider(settings, catalog=self.hf_catalog),
         }
         self._health: dict[str, dict[str, object]] = {}
         self._health_checked = 0.0
@@ -116,6 +159,10 @@ class ModelRouter:
                 else self.settings.groq_vision_model
             )
             pairs.append((model, remote))
+        pairs.extend(
+            (info, hosted.routing_model)
+            for info, hosted in _huggingface_models(self.settings, self.hf_catalog)
+        )
         return pairs
 
     def available_models(self) -> list[dict[str, object]]:
@@ -124,14 +171,30 @@ class ModelRouter:
             payload = info.as_dict()
             payload["remote_id"] = remote_id
             payload["configured"] = True
+            if payload["provider"] == "huggingface":
+                hosted = self.hf_catalog.get(info.id)
+                if hosted is not None:
+                    payload["provider_model_id"] = hosted.provider_model_id
+                    payload["provider_status"] = "live"
+                    payload["licence"] = hosted.licence
             result.append(payload)
         return result
 
     def _preferred(self) -> list[dict[str, object]]:
-        """Default order: Gemini, xAI, Groq. Only configured models are present."""
+        """Default order: Gemini, xAI, Groq, Hugging Face. Only configured models."""
         models = self.available_models()
-        order = {"gemini": 0, "xai": 1, "groq": 2}
-        return sorted(models, key=lambda item: (order.get(str(item["provider"]), 9), str(item["id"])))
+        order = {"gemini": 0, "xai": 1, "groq": 2, "huggingface": 3}
+        default_hosted = f"{PUBLIC_ID_PREFIX}{self.settings.hf_hosted_default_model.strip()}"
+
+        def key(item: dict[str, object]) -> tuple[int, int, str]:
+            hosted_first = (
+                0
+                if str(item["id"]) == default_hosted and item["provider"] == "huggingface"
+                else 1
+            )
+            return order.get(str(item["provider"]), 9), hosted_first, str(item["id"])
+
+        return sorted(models, key=key)
 
     def default_model(self, vision: bool = False) -> str | None:
         for model in self._preferred():
@@ -161,7 +224,8 @@ class ModelRouter:
         models = self.available_models()
         if not models:
             raise ProviderUnavailable(
-                "No AI provider is configured. Add XAI_API_KEY, GEMINI_API_KEY or GROQ_API_KEY on the server."
+                "No AI provider is configured. Add XAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY "
+                "or HF_TOKEN with HF_HOSTED_ENABLED=true on the server."
             )
         chosen = model_id or self.default_model(vision)
         for model in models:
@@ -198,7 +262,35 @@ class ModelRouter:
             "default": self.default_model(),
             "default_vision": self.default_model(vision=True),
             "fallback_enabled": self.settings.allow_provider_fallback,
+            "hosted_discovery": {
+                "enabled": self.settings.hf_hosted_configured,
+                "models": [
+                    {
+                        "id": hosted.public_id,
+                        "provider": hosted.provider,
+                        "provider_model_id": hosted.provider_model_id,
+                        "licence": hosted.licence,
+                    }
+                    for hosted in self.hf_catalog.models()
+                ],
+                "errors": self.hf_catalog.errors(),
+                "last_checked": self.hf_catalog.checked_at(),
+            },
         }
+
+    async def ensure_huggingface_catalog(self, refresh: bool = False) -> None:
+        """Refresh the validated hosted catalog. Never raises."""
+        provider = self.providers.get("huggingface")
+        if not isinstance(provider, HuggingFaceProvider) or not provider.configured:
+            return
+        if not refresh and not self.hf_catalog.stale(
+            float(self.settings.provider_health_ttl_seconds)
+        ):
+            return
+        try:
+            await asyncio.wait_for(provider.discover(), timeout=25.0)
+        except Exception:  # noqa: BLE001 - discovery must not break startup or listing
+            logger.exception("huggingface_discovery_failed")
 
     async def health(self, refresh: bool = False) -> dict[str, object]:
         now = time.monotonic()

@@ -47,6 +47,8 @@ class ModelInfo:
     capabilities: ModelCapabilities = field(default_factory=ModelCapabilities)
     description: str = ""
     free_tier: bool = False
+    # "cloud" for direct provider APIs, "hosted" for a routing or proxy service.
+    execution_mode: str = "cloud"
 
     @property
     def vision(self) -> bool:
@@ -65,6 +67,7 @@ class ModelInfo:
             "image_types": list(self.capabilities.image_types),
             "description": self.description,
             "free_tier": self.free_tier,
+            "execution_mode": self.execution_mode,
         }
 
 

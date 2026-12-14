@@ -12,7 +12,7 @@ FastAPI on Render (Docker, Tesseract installed)
    │        │                 │                │
    │        │                 │                └── Supabase PostgreSQL (SQLAlchemy/asyncpg)
    │        │                 └── Cloudflare Workers AI (FLUX.2 Klein 4B)
-   │        ├── xAI, Google Gemini and Groq (streaming inference, vision)
+   │        ├── xAI, Google Gemini, Groq and Hugging Face Inference Providers (streaming inference, vision)
    │        └── Supabase Storage (private images)
    └── in-process OCR (Tesseract, PyMuPDF, Pillow, python-docx)
 ```
@@ -60,7 +60,7 @@ backend/app
 ├── auth/             Supabase token verification dependency
 ├── core/             settings, errors, rate limit, concurrency, middleware, upload validation
 ├── database/         SQLAlchemy models and async session factory
-├── providers/        base interface, xAI, Gemini, Groq, router, Cloudflare images
+├── providers/        base interface, xAI, Gemini, Groq, Hugging Face, router, Cloudflare images
 ├── storage/          private Supabase Storage client
 ├── schemas/          Pydantic v2 request/response models
 └── services/         OCR, context planner, document index, conversations, SSE helpers
@@ -78,6 +78,8 @@ backend/app
 - `aclose()` to release the HTTP client
 
 `ModelRouter` owns an allowlist. Requests can only select an ID from `GET /api/v1/models`. Each public ID maps to a remote model ID from environment configuration. If a provider key is absent, the model is not listed. There is no silent fallback: fallback requires the server flag, a client opt-in, a configured model with the same capability, and labelled `warning`/`provider` events.
+
+Hugging Face hosted models are validated, not assumed. `HF_HOSTED_ALLOWED_MODELS` lists `org/model` entries, optionally pinned with `org/model@provider`. At startup and on refresh, the backend reads each model's Hub `inferenceProviderMapping`, keeps only live text-generation providers with a provider-specific model id and an acceptable licence, and caches the result. Public ids use the `hf:` prefix (for example `hf:org/model`); the router id is `org/model:provider` and the provider model id stays server-side. Each model exposes `execution_mode` (`cloud` or `hosted`) and provider metadata. Hosted inference is off unless `HF_HOSTED_ENABLED=true`, `HF_TOKEN` and a non-empty allowlist are all present.
 
 To add a custom or self-hosted model later: implement `ChatProvider`, add it to the router's provider map and catalog, and expose its model IDs. The frontend needs no change because it reads `/api/v1/models`.
 

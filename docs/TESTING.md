@@ -18,7 +18,8 @@ Coverage:
 | --- | --- |
 | Health, config, model catalog | `tests/test_health.py`, `tests/test_router.py` |
 | xAI streaming, vision, errors, health | `tests/test_xai.py` |
-| Gemini/Groq streaming and error mapping | `tests/test_providers.py`, `tests/test_groq.py` |
+| Gemini/Groq streaming and error mapping | `tests/test_provider_regression.py` |
+| Hugging Face mapping, discovery, streaming, errors | `tests/test_huggingface.py` |
 | SSE chat, stop, persistence | `tests/test_chat.py`, `tests/test_streaming.py` |
 | Context trimming and notice | `tests/test_context.py` |
 | Upload signatures, limits, PDF/TXT/DOCX, OCR errors | `tests/test_ocr.py`, `tests/test_upload.py` |

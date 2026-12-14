@@ -6,7 +6,7 @@ This guide deploys Emberline with free-first services. Steps are ordered so each
 
 - A GitHub repository containing this project.
 - Accounts: Supabase, Cloudflare, Render, Vercel.
-- At least one inference provider: xAI, Google AI Studio, or Groq.
+- At least one inference provider: xAI, Google AI Studio, Groq, or Hugging Face Inference Providers.
 - Local: Node 20+, Python 3.11–3.13, Docker (for the image build check).
 
 ## 1. Create the Supabase project
@@ -54,6 +54,14 @@ If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `s
 2. Set `GROQ_API_KEY`. Text model default: `openai/gpt-oss-120b`. Vision default: `qwen/qwen3.8-27b`. Confirm both IDs in the Groq console before use; Groq changes its catalog.
 3. Groq models appear in the picker only when the key is set.
 
+### Hugging Face Inference Providers (optional, paid)
+
+1. Create a fine-grained token at https://huggingface.co/settings/tokens with the **Make calls to Inference Providers** permission. Set `HF_TOKEN`.
+2. Check your account at https://huggingface.co/settings/billing. Free accounts get no monthly Inference Providers credit; PRO accounts get a small monthly credit and all usage beyond it is pay-as-you-go at the provider's rate. Prices and per-provider restrictions change, so confirm them before you enable hosted models.
+3. Set `HF_HOSTED_ENABLED=true` and list the models you want in `HF_HOSTED_ALLOWED_MODELS`, for example `meta-llama/Llama-3.3-70B-Instruct`. Pin a provider with `org/model@provider` when the automatic choice is not the one you want.
+4. Each listed model is validated against the Hub provider mapping at startup. Models that are gated, lack a live text-generation provider, use an `unknown`/`other` licence, or have no provider model id are skipped. `GET /api/v1/models` shows `hosted_discovery.errors` with the reason.
+5. The adapter calls `https://router.huggingface.co/v1/chat/completions` with `model=org/model:provider`, so the request never moves to another provider. `402` maps to `hf_insufficient_credits`, `403` on a gated model to `hf_model_gated`, `429` to `provider_rate_limited`.
+
 ### Cloudflare Workers AI (image generation)
 
 1. Open https://dash.cloudflare.com → **Workers & Pages → Workers AI**.
@@ -80,6 +88,11 @@ If you use the Supabase CLI instead: `supabase link --project-ref <ref>` then `s
    | `GROQ_API_KEY` | optional |
    | `GROQ_TEXT_MODEL` | `openai/gpt-oss-120b` |
    | `GROQ_VISION_MODEL` | `qwen/qwen3.8-27b` |
+   | `HF_TOKEN` | optional Hugging Face token |
+   | `HF_HOSTED_ENABLED` | `false` until hosted inference is wanted |
+   | `HF_HOSTED_ALLOWED_MODELS` | comma-separated `org/model` entries |
+   | `HF_HOSTED_DEFAULT_MODEL` | optional preferred hosted model |
+   | `HF_HOSTED_REQUEST_TIMEOUT` | `60` |
    | `CLOUDFLARE_ACCOUNT_ID` | account ID |
    | `CLOUDFLARE_API_TOKEN` | Workers AI token |
    | `SUPABASE_URL` | project URL |

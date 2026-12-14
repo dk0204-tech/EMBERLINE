@@ -27,6 +27,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.router = ModelRouter(settings)
     app.state.images = ImageProvider(settings)
     app.state.storage = SupabaseStorage(settings)
+    # Validate allowlisted Hugging Face models once at startup. This is
+    # fail-soft: discovery errors never stop the service from booting.
+    await app.state.router.ensure_huggingface_catalog()
     yield
     await app.state.router.close()
     await app.state.images.aclose()

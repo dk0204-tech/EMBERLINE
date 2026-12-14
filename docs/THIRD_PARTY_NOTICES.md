@@ -49,6 +49,7 @@ PyMuPDF is distributed under the AGPL-3.0 (or a commercial licence from Artifex)
 
 - Google Gemini API: Google API terms and generative AI additional terms.
 - Groq: Groq terms of service.
+- Hugging Face Inference Providers: Hugging Face terms of service and the terms of the underlying inference provider.
 - Cloudflare Workers AI: Cloudflare terms and Workers AI data policy.
 - Supabase: Supabase terms and acceptable use policy.
 

@@ -26,6 +26,18 @@ class Settings(BaseSettings):
     groq_text_model: str = "openai/gpt-oss-120b"
     groq_vision_model: str = "qwen/qwen3.8-27b"
 
+    # Hugging Face Inference Providers (hosted). Off unless explicitly enabled.
+    hf_token: str = ""
+    hf_hosted_enabled: bool = False
+    hf_hosted_allowed_models: str = ""
+    hf_hosted_default_model: str = ""
+    hf_hosted_request_timeout: float = 60.0
+    hf_hosted_max_output_tokens: int = 4_096
+    hf_hosted_temperature: float = 0.7
+    hf_hosted_top_p: float = 0.95
+    hf_router_base_url: str = "https://router.huggingface.co/v1"
+    hf_hub_base_url: str = "https://huggingface.co"
+
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
     cloudflare_image_model: str = "@cf/black-forest-labs/flux-2-klein-4b"
@@ -83,11 +95,21 @@ class Settings(BaseSettings):
             and self.supabase_storage_bucket
         )
 
+    @property
+    def hf_allowed_models_list(self) -> list[str]:
+        return [item.strip() for item in self.hf_hosted_allowed_models.split(",") if item.strip()]
+
+    @property
+    def hf_hosted_configured(self) -> bool:
+        """Hosted inference needs the switch, a token and an explicit allowlist."""
+        return bool(self.hf_hosted_enabled and self.hf_token and self.hf_allowed_models_list)
+
     def provider_configuration(self) -> dict[str, bool]:
         return {
             "xai": bool(self.xai_api_key),
             "gemini": bool(self.gemini_api_key),
             "groq": bool(self.groq_api_key),
+            "huggingface": self.hf_hosted_configured,
         }
 
 

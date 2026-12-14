@@ -34,6 +34,7 @@ async def public_config() -> dict[str, object]:
 
 @router.get("/api/v1/models")
 async def models(model_router: ModelRouter = Depends(get_router)) -> dict[str, object]:
+    await model_router.ensure_huggingface_catalog()
     return model_router.catalog_public()
 
 
@@ -43,6 +44,7 @@ async def provider_health(
     refresh: bool = False,
     model_router: ModelRouter = Depends(get_router),
 ) -> dict[str, object]:
+    await model_router.ensure_huggingface_catalog(refresh=refresh)
     return {
         "providers": await model_router.health(refresh=refresh),
         "fallback_enabled": model_router.settings.allow_provider_fallback,

@@ -27,6 +27,16 @@ services:
         value: openai/gpt-oss-120b
       - key: GROQ_VISION_MODEL
         value: qwen/qwen3.8-27b
+      - key: HF_TOKEN
+        sync: false
+      - key: HF_HOSTED_ENABLED
+        value: "false"
+      - key: HF_HOSTED_ALLOWED_MODELS
+        sync: false
+      - key: HF_HOSTED_DEFAULT_MODEL
+        sync: false
+      - key: HF_HOSTED_REQUEST_TIMEOUT
+        value: "60"
       - key: CLOUDFLARE_ACCOUNT_ID
         sync: false
       - key: CLOUDFLARE_API_TOKEN

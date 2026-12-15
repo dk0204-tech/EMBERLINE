@@ -11,6 +11,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from app.core.body_limit import is_audio_transcription_request
+
 logger = logging.getLogger("emberline.http")
 
 MAX_BODY_BYTES = 13 * 1024 * 1024
@@ -30,7 +32,15 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         request_id = _request_id(request)
         request.state.request_id = request_id
         length = request.headers.get("content-length")
-        if length and length.isdigit() and int(length) > MAX_BODY_BYTES:
+        # Audio uploads have their own bounded ASGI guard (file limit plus a
+        # documented multipart overhead). Do not reject them with the smaller
+        # general-purpose body cap before that guard can run.
+        if (
+            length
+            and length.isdigit()
+            and int(length) > MAX_BODY_BYTES
+            and not is_audio_transcription_request(request.method, request.url.path)
+        ):
             return JSONResponse(
                 status_code=413,
                 content={"error": {"code": "request_too_large", "message": "The request is too large."}},

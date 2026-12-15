@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # are processed in memory and are not persisted by default.
     audio_enabled: bool = True
     audio_max_upload_mb: int = 25
+    # Request-body allowance above the audio file limit for multipart framing,
+    # part headers and the small text fields. Kept separate from the file cap.
+    audio_multipart_overhead_bytes: int = 1_048_576
     audio_max_duration_seconds: float = 600.0
     audio_min_duration_seconds: float = 0.1
     audio_min_sample_rate: int = 8_000

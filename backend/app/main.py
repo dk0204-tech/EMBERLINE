@@ -21,6 +21,7 @@ from app.api.routes import (
     model_hub,
 )
 from app.audio.router import AudioRouter
+from app.core.body_limit import AudioBodyLimitMiddleware
 from app.core.config import get_settings
 from app.core.errors import AppError, app_error_handler
 from app.core.middleware import RequestContextMiddleware
@@ -67,6 +68,10 @@ app = FastAPI(
     openapi_url="/openapi.json",
 )
 
+# Innermost: audio upload body guard. RequestContext stays outside it so
+# rejected requests still receive request-id and security headers, and CORS
+# stays outermost so browsers can read the 413 response.
+app.add_middleware(AudioBodyLimitMiddleware)
 app.add_middleware(RequestContextMiddleware)
 app.add_middleware(
     CORSMiddleware,

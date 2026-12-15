@@ -31,8 +31,11 @@ Coverage:
 | Image adapter and quota mapping | `tests/test_images.py` |
 | Auth and conversation isolation | `tests/test_auth.py`, `tests/test_conversations.py` |
 | Audio validation, adapters, routing, routes, rate limits, ownership | `tests/test_audio.py` |
+| Audio upload ASGI body guard, streaming limits, disconnects, temp-file cleanup | `tests/test_audio_ingress.py` |
+| Audio API auth, validation, provider errors, timeouts, cancellation/lease release | `tests/test_audio_api.py` |
+| PostgreSQL audio migration 003, schema, RLS, two-user isolation, ownership, cascade deletion | `tests/test_postgres_audio.py` |
 
-The suite uses `httpx.MockTransport` for provider HTTP and SQLite for database semantics. It does not test PostgreSQL RLS, real Supabase tokens or live model responses.
+The suite uses `httpx.MockTransport` for provider HTTP. SQLite covers general database semantics. The PostgreSQL suites (`tests/test_postgres_jsonb.py`, `tests/test_postgres_audio.py`) run only when `TEST_DATABASE_URL` is set — CI provides a disposable `postgres:16` service container — and skip cleanly otherwise. They test real PostgreSQL migrations, RLS and two-user isolation; they do not test real Supabase tokens or live model responses.
 
 ### Real OCR
 
@@ -60,7 +63,7 @@ npm run test -- --run
 npm run build
 ```
 
-Unit tests cover guest storage, brand data, SSE parsing, Model Hub formatting and query parameters, saved models, model cards, the detail panel and its loading/error states. They do not cover WebGL rendering or full browser flows. The Hub stylesheet is checked by lint, typecheck and the production build, not by a layout test.
+Unit tests cover guest storage, brand data, SSE parsing, Model Hub formatting and query parameters, saved models, model cards, the detail panel and its loading/error states. Audio workspace tests in `tests/audio-workspace.test.tsx` cover file selection/preview, invalid-file rejection, transcription loading/error/retry, transcript editing and explicit chat confirmation, history deletion, microphone permission denial, TTS playback/error/retry and the `/audio` workspace shell in jsdom with mocked fetch. They do not cover WebGL rendering, real microphone hardware, real browser layout or mobile viewports. The stylesheet is checked by lint, typecheck and the production build, not by a layout test.
 
 ## Viewport checks
 
@@ -171,4 +174,4 @@ Never put this command in CI, startup, discovery or a frontend route.
 
 ## CI
 
-`.github/workflows/ci.yml` runs both test suites, lint, typecheck, production build, dependency audits, a Docker build, a container health check and `tesseract --version` inside the image. CI does not receive provider keys and cannot prove live inference.
+`.github/workflows/ci.yml` runs both test suites, lint, typecheck, production build, dependency audits, a Docker build, a container health check and `tesseract --version` inside the image. It also runs two PostgreSQL 16 service jobs: `postgres-jsonb` (existing JSONB/RLS tests) and `postgres-audio` (migration 003, RLS, ownership and cascade tests in `tests/test_postgres_audio.py`). CI does not receive provider keys and cannot prove live inference.

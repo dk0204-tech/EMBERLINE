@@ -204,7 +204,13 @@ async def create_transcription(
     await enforce_rate(request, user.id if user else None, "audio")
     settings = get_settings()
     max_bytes = max(1, settings.audio_max_upload_mb) * 1024 * 1024
-    data = await file.read(max_bytes + 1)
+    try:
+        data = await file.read(max_bytes + 1)
+    finally:
+        # Close the framework-managed upload file (and its SpooledTemporaryFile
+        # if the multipart parser spooled it) on every outcome, including an
+        # aborted or rejected upload.
+        await file.close()
     if len(data) > max_bytes:
         raise AppError(
             "audio_too_large",

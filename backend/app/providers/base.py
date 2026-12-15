@@ -27,6 +27,35 @@ class ModelCapabilities:
     image_types: tuple[str, ...] = ()
     context_window: int = 32_000
     max_output_tokens: int = 4_096
+    document_context: bool = True
+    audio_input: bool = False
+    audio_transcription: bool = False
+    audio_generation: bool = False
+    image_generation: bool = False
+    structured_output: bool = False
+
+    def input_modalities(self) -> tuple[str, ...]:
+        return tuple(
+            name
+            for name, enabled in (
+                ("text", self.text),
+                ("image", self.vision),
+                ("document", self.document_context),
+                ("audio", self.audio_input),
+            )
+            if enabled
+        )
+
+    def output_modalities(self) -> tuple[str, ...]:
+        return tuple(
+            name
+            for name, enabled in (
+                ("text", self.text),
+                ("image", self.image_generation),
+                ("audio", self.audio_generation),
+            )
+            if enabled
+        )
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -36,6 +65,14 @@ class ModelCapabilities:
             "image_types": list(self.image_types),
             "context_window": self.context_window,
             "max_output_tokens": self.max_output_tokens,
+            "document_context": self.document_context,
+            "audio_input": self.audio_input,
+            "audio_transcription": self.audio_transcription,
+            "audio_generation": self.audio_generation,
+            "image_generation": self.image_generation,
+            "structured_output": self.structured_output,
+            "input_modalities": list(self.input_modalities()),
+            "output_modalities": list(self.output_modalities()),
         }
 
 
@@ -49,13 +86,17 @@ class ModelInfo:
     free_tier: bool = False
     # "cloud" for direct provider APIs, "hosted" for a routing or proxy service.
     execution_mode: str = "cloud"
+    identity: str = ""
+    curated: bool = False
+    legacy_ids: tuple[str, ...] = ()
+    preview: bool = False
 
     @property
     def vision(self) -> bool:
         return self.capabilities.vision
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        payload = {
             "id": self.id,
             "label": self.label,
             "provider": self.provider,
@@ -68,7 +109,20 @@ class ModelInfo:
             "description": self.description,
             "free_tier": self.free_tier,
             "execution_mode": self.execution_mode,
+            "identity": self.identity or self.id,
+            "curated": self.curated,
+            "legacy_ids": list(self.legacy_ids),
+            "preview": self.preview,
+            "document_context": self.capabilities.document_context,
+            "audio_input": self.capabilities.audio_input,
+            "audio_transcription": self.capabilities.audio_transcription,
+            "audio_generation": self.capabilities.audio_generation,
+            "image_generation": self.capabilities.image_generation,
+            "structured_output": self.capabilities.structured_output,
+            "input_modalities": list(self.capabilities.input_modalities()),
+            "output_modalities": list(self.capabilities.output_modalities()),
         }
+        return payload
 
 
 @dataclass

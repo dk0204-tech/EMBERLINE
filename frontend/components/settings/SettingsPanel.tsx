@@ -12,7 +12,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useSettings, type QualityChoice } from '@/hooks/useSettings';
 import { TASK_OPTIONS, type TaskId } from '@/lib/orchestration';
 import { api } from '@/lib/api';
-import { LOCAL_MODEL_INFO } from '@/lib/local-inference/model-config';
+import { DK_DELTA_MODEL_INFO } from '@/lib/local-inference/model-config';
 import { audioModelOptionLabel, type AudioModelInfo } from '@/lib/audio';
 import type { ModelInfo, ProviderStatus, PublicConfig } from '@/lib/types';
 
@@ -372,7 +372,7 @@ export function SettingsPanel() {
             <div>
               <p className="label m-0">Model list</p>
               <p>
-                {[...models, LOCAL_MODEL_INFO]
+                {[...models, DK_DELTA_MODEL_INFO]
                   .filter((model, index, list) => list.findIndex((item) => item.id === model.id) === index)
                   .map((model) => `${model.label} (${model.provider}${model.vision ? ', vision' : ''})`)
                   .join(' · ')}
@@ -382,7 +382,7 @@ export function SettingsPanel() {
           <div className="settings-row">
             <div>
               <p className="label m-0">Provider fallback</p>
-              <p>If the selected provider fails before any text arrives, try another configured provider. The answer shows the provider that was used.</p>
+              <p>If the selected provider has a transient failure before any text arrives, try another configured free-tier provider. The answer shows the provider that was used. A paid provider is never selected by this switch.</p>
             </div>
             <button
               type="button"

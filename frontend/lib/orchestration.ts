@@ -13,6 +13,7 @@
 
 import type { ModelInfo } from './types';
 import { isLocalModelId } from './local-inference/model-config';
+import { displayModelName } from './model-identity';
 import type { DeviceCapabilities } from './local-inference/device';
 import { assessModelFit } from './local-inference/device';
 import type { LocalInstall } from './local-inference/inventory';
@@ -27,8 +28,13 @@ export const TASK_IDS = [
   'reasoning',
   'mathematics',
   'summarisation',
+  'translation',
   'research',
   'vision',
+  'document-qa',
+  'document-summary',
+  'audio-transcription',
+  'speech-generation',
   'fast-response',
   'local-only',
   'image-generation',
@@ -43,6 +49,7 @@ export interface TaskOption {
   /** Minimum verified context this task prefers (soft in scoring, hard only when known). */
   requiredContext: number | null;
   needsVision: boolean;
+  needsDocument?: boolean;
   needsLocal?: boolean;
   needsFast?: boolean;
 }
@@ -84,10 +91,47 @@ export const TASK_OPTIONS: readonly TaskOption[] = [
     needsVision: false,
   },
   {
+    id: 'translation',
+    label: 'Translation',
+    description: 'Translate text between languages.',
+    requiredContext: null,
+    needsVision: false,
+  },
+  {
     id: 'research',
     label: 'Research',
     description: 'Long documents, extraction and research assistance.',
     requiredContext: 32_000,
+    needsVision: false,
+  },
+  {
+    id: 'document-qa',
+    label: 'Document Q&A',
+    description: 'Answer using retrieved document passages. Requires document context support.',
+    requiredContext: 8_000,
+    needsVision: false,
+    needsDocument: true,
+  },
+  {
+    id: 'document-summary',
+    label: 'Document summary',
+    description: 'Summarize uploaded documents. Requires document context support.',
+    requiredContext: 32_000,
+    needsVision: false,
+    needsDocument: true,
+  },
+  {
+    id: 'audio-transcription',
+    label: 'Audio transcription',
+    description: 'Transcribe audio in the Audio workspace. Chat models do not accept raw audio.',
+    requiredContext: null,
+    needsVision: false,
+  },
+  {
+    id: 'speech-generation',
+    label: 'Speech generation',
+    description: 'Generate speech in the Audio workspace. Chat models do not produce audio.',
+    requiredContext: null,
     needsVision: false,
   },
   {
@@ -137,7 +181,10 @@ export function suggestTask(prompt: string): TaskId | null {
   const text = prompt.toLowerCase();
   if (!text.trim()) return null;
   if (/\b(image|picture|photo|visual|see this)\b/.test(text)) return 'vision';
+  if (/\b(translate|translation)\b/.test(text)) return 'translation';
   if (/\b(summari[sz]e|summary|tl;dr|condense)\b/.test(text)) return 'summarisation';
+  if (/\b(transcribe|transcription)\b/.test(text)) return 'audio-transcription';
+  if (/\b(text to speech|speech|read aloud)\b/.test(text)) return 'speech-generation';
   if (/\b(research|references|citations|sources|extract|key points)\b/.test(text)) return 'research';
   if (/\b(code|function|class|def |print\(|debug|traceback|exception|implement|algorithm)\b/.test(text)) {
     return 'coding';
@@ -180,6 +227,7 @@ export interface CapabilityProfile {
   execution: ExecutionKind;
   verification: VerificationState;
   vision: boolean;
+  documentContext: boolean;
   streaming: boolean;
   contextLimit: number | null;
   maxOutputTokens: number | null;
@@ -191,6 +239,8 @@ export interface CapabilityProfile {
   localInstallId: string | null;
   quantizations: string[];
   restrictions: string[];
+  /** Distinguishes curated, discovered hosted and browser-local models. */
+  source?: 'curated' | 'discovered' | 'local' | 'hosted';
 }
 
 export function verificationLabel(state: VerificationState): string {
@@ -240,13 +290,22 @@ export function toCapabilityProfile(model: ModelInfo, options?: {
   const isLocal = isLocalModelId(model.id);
   const install = options?.installs?.find((item) => item.id === model.id) ?? null;
   const loaded = options?.loadedId === model.id;
+  const builtinLocal = model.id === 'dk_delta' || model.id === 'local:qwen2.5-0.5b-instruct';
 
   let readiness: LocalReadiness | null = null;
   if (isLocal) {
     if (loaded) readiness = 'loaded';
-    else if (install) readiness = 'runtime-ready';
+    else if (builtinLocal || install) readiness = 'runtime-ready';
     else if (model.id.startsWith('local:')) readiness = 'installed';
   }
+
+  const source: CapabilityProfile['source'] = isLocal
+    ? 'local'
+    : model.provider === 'huggingface' || model.id.startsWith('hf:')
+      ? 'discovered'
+      : model.id.startsWith('dk_')
+        ? 'curated'
+        : 'hosted';
 
   const cost: CostEvidence =
     (model as ModelInfo & { cost_per_token?: number | null }).cost_per_token != null
@@ -264,6 +323,9 @@ export function toCapabilityProfile(model: ModelInfo, options?: {
     execution: isLocal ? 'local' : 'hosted',
     verification: verificationOf(model),
     vision: Boolean(model.vision),
+    documentContext:
+      (model as ModelInfo & { document_context?: boolean }).document_context ??
+      !isLocal,
     streaming: Boolean(model.streaming),
     contextLimit: model.context_window && model.context_window > 0 ? model.context_window : null,
     maxOutputTokens:
@@ -275,6 +337,7 @@ export function toCapabilityProfile(model: ModelInfo, options?: {
     localInstallId: install?.id ?? (isLocal ? model.id : null),
     quantizations: install ? [install.quantization] : [],
     restrictions: model.status_reason ? [model.status_reason] : [],
+    source,
   };
 }
 
@@ -490,19 +553,24 @@ export function recommendModels(
     if (profile.unavailable) excludedReason = 'Marked unavailable by the existing lifecycle.';
     else if (task.id === 'image-generation')
       excludedReason = 'Image generation uses Image Studio, not a chat model.';
+    else if (task.id === 'audio-transcription' || task.id === 'speech-generation')
+      excludedReason = 'Audio tasks use the Audio workspace, not a chat model.';
     else if (task.needsVision && !profile.vision)
       excludedReason = 'This task needs verified image input, which this model does not declare.';
+    else if (task.needsDocument && !profile.documentContext)
+      excludedReason = 'This task needs document context support, which this model does not declare.';
     else if (wantsLocalOnly && profile.execution !== 'local')
       excludedReason = 'Local-only was requested; hosted models are excluded.';
     else if (
       profile.execution === 'local' &&
-      profile.id.startsWith('local:') &&
       !installIds.has(profile.id) &&
-      profile.id !== 'local:qwen2.5-0.5b-instruct'
+      profile.localReadiness !== 'runtime-ready' &&
+      profile.localReadiness !== 'loaded' &&
+      profile.id !== 'local:qwen2.5-0.5b-instruct' &&
+      profile.id !== 'dk_delta'
     ) {
       // An installed-inventory model that is no longer installed must not be
-      // presented as executable. The built-in Qwen entry is always present
-      // in the catalogue for the legacy path.
+      // presented as executable. The built-in dk_delta entry is always present.
       excludedReason = 'Not installed in this browser.';
     } else if (
       neededContext !== null &&
@@ -592,9 +660,16 @@ export function recommendModels(
   if (task.id === 'image-generation') {
     explanation = 'Image generation uses Image Studio, a separate path. Select any model manually, or open Image Studio from the sidebar.';
     limitations = ['Chat models cannot generate images.'];
-  } else if (top) {
+  } else if (task.id === 'audio-transcription' || task.id === 'speech-generation') {
     explanation =
-      `Recommended for “${task.label}”: ${top.profile.label} (${top.profile.provider}). ${top.reasons.join(' ')}`;
+      task.id === 'audio-transcription'
+        ? 'Transcription uses the separate Audio workspace. Chat model selection is unchanged.'
+        : 'Speech generation uses the separate Audio workspace or the Speak action on a message. Chat model selection is unchanged.';
+    limitations = ['Chat models do not handle raw audio input or speech output.'];
+  } else if (top) {
+    const source = top.profile.source ? `, ${top.profile.source}` : '';
+    explanation =
+      `Recommended for “${task.label}”: ${displayModelName(top.profile.label)} (${top.profile.provider}${source}). ${top.reasons.join(' ')}`;
     limitations = top.limitations;
   } else {
     explanation =

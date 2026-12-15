@@ -15,8 +15,9 @@ import { useChat } from '@/hooks/useChat';
 import { useSettings } from '@/hooks/useSettings';
 import { api } from '@/lib/api';
 import {
+  DK_DELTA_ID,
+  DK_DELTA_MODEL_INFO,
   LOCAL_MODEL_ID,
-  LOCAL_MODEL_INFO,
   deviceLabel,
   isLocalModelId,
   restoreModelId,
@@ -145,7 +146,7 @@ export function ChatWorkspace() {
   // backend registry, never replace it.
   const modelOptions = useMemo(() => {
     const installed = installedModelInfos(localInstalls);
-    const local = [LOCAL_MODEL_INFO, ...installed];
+    const local = [DK_DELTA_MODEL_INFO, ...installed];
     const cloud = models.filter((item) => !local.some((entry) => entry.id === item.id));
     return [...cloud, ...local];
   }, [models, localInstalls]);
@@ -272,7 +273,7 @@ export function ChatWorkspace() {
       setAutoNotice(null);
       if (isLocalModelId(id)) {
         setDocuments([]);
-        if (id !== LOCAL_MODEL_ID) {
+        if (id !== LOCAL_MODEL_ID && id !== DK_DELTA_ID) {
           const next = touchInstall(loadInstalls(), id, null);
           saveInstalls(next);
           setLocalInstalls(next);
@@ -356,8 +357,8 @@ export function ChatWorkspace() {
     (
       messages: ChatMessageType[],
       conversationId: string | null,
-      meta?: { local?: boolean },
-    ) => {
+          meta?: { local?: boolean; model?: string | null },
+  ) => {
       const lastUser = [...messages].reverse().find((message) => message.role === 'user');
       const title = deriveTitle(lastUser?.content || 'Image conversation');
       if (remoteHistory) {
@@ -375,7 +376,7 @@ export function ChatWorkspace() {
         id,
         title: activeId ? guestRef.current.find((item) => item.id === activeId)?.title || title : title,
         updatedAt: new Date().toISOString(),
-        model,
+        model: meta?.model ?? model,
         messages,
         remote: false,
       };
@@ -405,7 +406,9 @@ export function ChatWorkspace() {
         }
       }
       // Guarded pre-send auto-selection (opt-in only). Never mid-stream,
-      // never local -> hosted, never unlabelled.
+      // never local -> hosted, never unlabelled. The chosen id is passed as
+      // an explicit override so this request executes with it.
+      let effectiveModel = model;
       if (settings.orchestrationAutomaticSelection && !settings.orchestrationRecommendationOnly) {
         try {
           const next = recommendModels(modelOptions, {
@@ -426,12 +429,14 @@ export function ChatWorkspace() {
               currentModelId: model,
               recommendedId,
               streaming: chat.streaming,
-              userManuallyChose: settings.orchestrationManualOverride && manualModelRef.current !== null,
+              // A manual choice always blocks automatic selection.
+              userManuallyChose: manualModelRef.current !== null,
             }) &&
             recommendedId
           ) {
             const label =
               modelOptions.find((item) => item.id === recommendedId)?.label ?? recommendedId;
+            effectiveModel = recommendedId;
             setModel(recommendedId);
             if (isLocalModelId(recommendedId)) setDocuments([]);
             setAutoNotice(`Automatic selection chose ${label} for this request. ${next.explanation}`);
@@ -440,7 +445,7 @@ export function ChatWorkspace() {
           // Fall through with the manual model unchanged.
         }
       }
-      chat.send(text, images, documents.map((item) => item.id));
+      chat.send(text, images, documents.map((item) => item.id), effectiveModel);
     },
     [
       chat,
@@ -454,7 +459,6 @@ export function ChatWorkspace() {
       settings.orchestrationAutomaticSelection,
       settings.orchestrationCostPreference,
       settings.orchestrationExecutionPreference,
-      settings.orchestrationManualOverride,
       settings.orchestrationRecommendationOnly,
     ],
   );
@@ -881,7 +885,7 @@ export function ChatWorkspace() {
               }
               manualOverride={settings.orchestrationManualOverride}
               streaming={chat.streaming}
-              userManuallyChose={settings.orchestrationManualOverride && userManuallyChoseModel}
+              userManuallyChose={userManuallyChoseModel}
               onApplyRecommendation={changeModelManually}
             />
           </div>

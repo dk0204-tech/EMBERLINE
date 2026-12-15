@@ -23,6 +23,7 @@ from app.database.legacy_image import read_legacy_image_base64
 from app.database.models import GeneratedImage, Profile, UsageRecord
 from app.database.session import get_session, persistence_available, session_scope
 from app.providers.images import ImageProvider
+from app.runtime.adapters import ImageGenerationAdapter
 from app.schemas.documents import (
     ImageGenerateRequest,
     ImageGenerateResponse,
@@ -304,7 +305,11 @@ async def generate_image(
                     ) from None
                 return await _existing_response(existing, user, storage)
 
-        image = await provider.generate(payload.prompt, payload.aspect_ratio)
+        # Route through the unified runtime adapter: it enforces explicit
+        # user initiation and keeps Cloudflare's provider implementation intact.
+        image, _runtime = await ImageGenerationAdapter(provider).generate(
+            payload.prompt, payload.aspect_ratio, user_initiated=True
+        )
 
         if record_id and user and storage.configured:
             suffix = {"image/png": "png", "image/webp": "webp"}.get(image.mime, "jpg")

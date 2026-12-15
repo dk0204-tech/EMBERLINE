@@ -5,6 +5,7 @@ import { Check, Copy, FileText, Pencil, RefreshCw, Volume2, VolumeX, X } from 'l
 import { Markdown } from '@/components/shared/Markdown';
 import { ProcessingOrb } from './ProcessingOrb';
 import type { ChatMessage as ChatMessageType } from '@/lib/types';
+import { displayModelName } from '@/lib/model-identity';
 
 export function ChatMessage({
   message,
@@ -55,9 +56,16 @@ export function ChatMessage({
             </span>
           ) : null}
           {message.model ? (
-            <span className="opacity-60">
+            <span
+              className="opacity-60"
+              title={
+                message.providerModel
+                  ? `Actual provider: ${message.provider ?? 'unknown'} · provider model: ${message.providerModel}${message.durationMs !== undefined ? ` · ${message.durationMs} ms` : ''}`
+                  : undefined
+              }
+            >
               · {message.provider ? `${message.provider} · ` : ''}
-              {message.model}
+              {displayModelName(message.model)}
             </span>
           ) : null}
           <div className="msg-tools">

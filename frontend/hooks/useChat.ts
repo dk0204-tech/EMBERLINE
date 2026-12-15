@@ -22,7 +22,7 @@ interface UseChatOptions {
   onExchange?: (
     messages: ChatMessage[],
     conversationId: string | null,
-    meta?: { local?: boolean },
+    meta?: { local?: boolean; model?: string | null },
   ) => void;
 }
 
@@ -69,13 +69,21 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
   }, []);
 
   const run = useCallback(
-    async (history: ChatMessage[], assistantId: string, documentIds: string[]) => {
+    async (
+      history: ChatMessage[],
+      assistantId: string,
+      documentIds: string[],
+      modelOverride?: string | null,
+    ) => {
       const runId = ++runRef.current;
       const controller = new AbortController();
       abortRef.current = controller;
       documentIdsRef.current = documentIds;
-      const isLocalRequest = isLocalModelId(model);
-      const localSpec = isLocalRequest ? specForModelId(model) : null;
+      // An auto-selected model is passed as an override so the request that
+      // triggered it actually executes with that model, not the previous one.
+      const activeModel = modelOverride ?? model;
+      const isLocalRequest = isLocalModelId(activeModel);
+      const localSpec = isLocalRequest ? specForModelId(activeModel) : null;
       localRunRef.current = isLocalRequest;
       setStreaming(true);
       setError(null);
@@ -106,6 +114,17 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
         }
         if (documentIds.length > 0) {
           setWarning('The local model is text-only. Document text was not sent to it.');
+        }
+        if (history.some((item) => item.images?.length)) {
+          const message = 'The local model is text-only. Remove images or choose a hosted vision model.';
+          setError(message);
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === assistantId ? { ...item, error: message } : item,
+            ),
+          );
+          setStreaming(false);
+          return;
         }
         const result = await streamLocalChat({
           messages: buildLocalMessages(history),
@@ -166,7 +185,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
         await streamChat(
           {
             messages: history.map(({ role, content, images }) => ({ role, content, images })),
-            model,
+            model: activeModel,
             conversationId,
             requestId,
             token,
@@ -178,6 +197,21 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
             onMeta: (meta) => {
               finalModel = meta.model;
               finalProvider = meta.provider;
+              if (runRef.current === runId) {
+                setMessages((current) =>
+                  current.map((message) =>
+                    message.id === assistantId
+                      ? {
+                          ...message,
+                          model: meta.model,
+                          provider: meta.provider,
+                          providerModel: meta.provider_model,
+                          task: meta.task,
+                        }
+                      : message,
+                  ),
+                );
+              }
               if (meta.context?.truncated && runRef.current === runId) {
                 setWarning(
                   `Earlier messages were omitted to fit the model context (${meta.context.dropped} turns).`,
@@ -247,7 +281,9 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
                         ...message,
                         content: finalText,
                         model: data.model || finalModel,
-                        provider: finalProvider,
+                        provider: data.provider || finalProvider,
+                        providerModel: data.provider_model || message.providerModel,
+                        durationMs: data.duration_ms,
                         sources: finalSources,
                         createdAt: Date.now(),
                       }
@@ -287,14 +323,22 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
             createdAt: Date.now(),
           },
         ];
-        onExchangeRef.current?.(finalMessages, newConversationId, { local: isLocalRequest });
+        onExchangeRef.current?.(finalMessages, newConversationId, {
+          local: isLocalRequest,
+          model: activeModel,
+        });
       }
     },
     [allowFallback, conversationId, model, token],
   );
 
-  const send = useCallback(
-    (content: string, images?: ImageAttachment[], documentIds?: string[]) => {
+        const send = useCallback(
+    (
+      content: string,
+      images?: ImageAttachment[],
+      documentIds?: string[],
+      modelOverride?: string | null,
+    ) => {
       if (streaming) return;
       const text = content.trim();
       if (!text && !images?.length) return;
@@ -308,7 +352,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
       const assistantId = newId();
       const history = [...messagesRef.current, userMessage];
       setMessages([...history, { id: assistantId, role: 'assistant', content: '', createdAt: Date.now() }]);
-      void run(history, assistantId, documentIds ?? []);
+      void run(history, assistantId, documentIds ?? [], modelOverride);
     },
     [run, streaming],
   );

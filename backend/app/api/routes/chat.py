@@ -4,6 +4,7 @@ import asyncio
 import base64
 import binascii
 import logging
+import time
 import uuid
 from contextlib import aclosing
 
@@ -20,6 +21,8 @@ from app.database.models import UsageRecord
 from app.database.session import persistence_available, session_scope
 from app.providers.base import ChatTurn
 from app.providers.router import ModelRouter
+from app.runtime.adapters import prepare_chat
+from app.runtime.contracts import error_category_for
 from app.schemas.chat import ChatRequest, StopRequest
 from app.services.chat import (
     DEFAULT_SYSTEM_PROMPT,
@@ -38,6 +41,17 @@ from app.storage.supabase import SupabaseStorage
 
 logger = logging.getLogger("emberline.chat")
 router = APIRouter(tags=["chat"])
+
+# Only transient provider failures may use the explicit opt-in fallback.
+# Auth failures, capability mismatches, bad requests and internal errors never
+# switch to a different provider (and never trigger an unexpected paid call).
+_TRANSIENT_FALLBACK_CODES = {
+    "provider_timeout",
+    "hf_timeout",
+    "provider_rate_limited",
+    "provider_unavailable",
+    "hf_stream_interrupted",
+}
 
 
 async def _document_context(
@@ -113,12 +127,23 @@ async def chat_stream(
 ):
     await enforce_rate(request, user.id if user else None, "chat")
     has_images = any(turn.images for turn in payload.messages)
-    info = model_router.resolve_info(payload.model, vision=has_images)
+    request_id = payload.request_id or new_request_id()
+    owner = user.id if user else None
+    prepared = prepare_chat(
+        model_router,
+        request_id=request_id,
+        model_id=payload.model,
+        messages=payload.messages,
+        document_ids=list(payload.document_ids),
+        user_id=owner,
+        allow_fallback=payload.allow_fallback,
+    )
+    info = prepared.info
     model_id = str(info["id"])
     provider = model_router.provider(str(info["provider"]))
     remote_model = str(info["remote_id"])
-    request_id = payload.request_id or new_request_id()
-    owner = user.id if user else None
+    diagnostics = prepared.diagnostics
+    started_at = time.perf_counter()
     cancel = cancellations.reserve(request_id, owner)
     if cancel is None:
         raise AppError("duplicate_request", "This request is already running.", 409)
@@ -150,9 +175,12 @@ async def chat_stream(
         parts: list[str] = []
         used_provider = provider
         used_model = model_id
+        used_remote_model = remote_model
         emitted = False
         stopped = False
         final_status = "failed"
+        retry_status = "none"
+        used_provider_name = provider.name
         try:
             yield sse(
                 "meta",
@@ -163,6 +191,13 @@ async def chat_stream(
                     "vision": has_images,
                     "context": plan.metadata,
                     "retrieval": retrieval,
+                    "identity": model_id,
+                    "provider_model": remote_model,
+                    "task": diagnostics.task,
+                    "input_modalities": list(diagnostics.input_modalities),
+                    "output_modality": diagnostics.output_modality,
+                    "resolution_source": diagnostics.resolution_source,
+                    "plan": list(prepared.plan),
                 },
             )
             if plan.notice:
@@ -186,7 +221,7 @@ async def chat_stream(
                 (provider, remote_model, model_id, str(info["provider"]))
             ]
             fallback = (
-                model_router.fallback_for(has_images)
+                model_router.fallback_for(has_images, exclude=model_id)
                 if payload.allow_fallback and get_settings().allow_provider_fallback
                 else None
             )
@@ -203,6 +238,8 @@ async def chat_stream(
             for index, (candidate, remote, candidate_id, candidate_provider) in enumerate(candidates):
                 used_provider = candidate
                 used_model = candidate_id
+                used_remote_model = remote
+                used_provider_name = getattr(candidate, "name", candidate_provider)
                 chunk_index = 0
                 try:
                     async with aclosing(
@@ -225,8 +262,13 @@ async def chat_stream(
                             yield sse("delta", {"text": delta})
                     break
                 except ProviderError as exc:
-                    if emitted or index == len(candidates) - 1:
+                    if (
+                        emitted
+                        or index == len(candidates) - 1
+                        or exc.code not in _TRANSIENT_FALLBACK_CODES
+                    ):
                         raise
+                    retry_status = "attempted"
                     yield sse(
                         "warning",
                         {
@@ -259,6 +301,12 @@ async def chat_stream(
                         "stopped": True,
                         "conversation_id": conversation_id,
                         "model": used_model,
+                        "provider": used_provider_name,
+                        "provider_model": used_remote_model,
+                        "identity": used_model,
+                        "cancellation_status": "client_requested",
+                        "retry_status": retry_status,
+                        "duration_ms": int((time.perf_counter() - started_at) * 1000),
                     },
                 )
                 return
@@ -283,10 +331,28 @@ async def chat_stream(
             final_status = "completed"
             yield sse(
                 "done",
-                {"text": full, "conversation_id": conversation_id, "model": used_model},
+                {
+                    "text": full,
+                    "conversation_id": conversation_id,
+                    "model": used_model,
+                    "provider": used_provider_name,
+                    "provider_model": used_remote_model,
+                    "identity": used_model,
+                    "task": diagnostics.task,
+                    "input_modalities": list(diagnostics.input_modalities),
+                    "output_modality": diagnostics.output_modality,
+                    "resolution_source": diagnostics.resolution_source,
+                    "retry_status": retry_status,
+                    "cancellation_status": "none",
+                    "duration_ms": int((time.perf_counter() - started_at) * 1000),
+                },
             )
         except (ProviderError, AppError) as exc:
-            yield sse("error", {"code": exc.code, "message": exc.message})
+            category = error_category_for(exc.code).value
+            yield sse(
+                "error",
+                {"code": exc.code, "message": exc.message, "category": category},
+            )
         except asyncio.CancelledError:
             logger.info("client_disconnected request=%s", request_id)
             raise
@@ -294,7 +360,11 @@ async def chat_stream(
             logger.exception("chat_stream_failed request=%s", request_id)
             yield sse(
                 "error",
-                {"code": "internal_error", "message": "The assistant failed. Please try again."},
+                {
+                    "code": "internal_error",
+                    "message": "The assistant failed. Please try again.",
+                    "category": "internal",
+                },
             )
         finally:
             cancellations.discard(request_id)

@@ -19,6 +19,16 @@ FastAPI on Render (Docker, Tesseract installed)
 
 The browser never holds provider credentials. It talks only to the backend `NEXT_PUBLIC_API_BASE_URL`.
 
+## Model identity and unified runtime (Phase 10)
+
+- Canonical curated identities live in `backend/app/services/model_identity.py` (Python source of truth) and `frontend/lib/model-identity.ts` (typed client mirror): `dk_alpha` (Gemini), `dk_beta` (Groq text), `dk_gamma` (Groq vision), `dk_delta` (browser-local Qwen2.5 0.5B). They are aliases only; provider/model IDs, routes and payloads are unchanged.
+- Legacy IDs (`gemini-3.8-flash`, `groq-text`, `groq-vision`, `local:qwen2.5-0.5b-instruct`) resolve to their canonical identity for chat execution and history restore. No database migration was needed.
+- `GET /api/v1/models` returns `models` (all executable catalogue entries, now with capability and identity metadata), `identities` (all four curated identities including browser-local `dk_delta` and configuration state) and `feature_capabilities` (image generation and audio stay separate from chat models). Discovered Hugging Face models keep `hf:*` IDs and locally installed models keep `local:*` IDs.
+- `backend/app/runtime/` defines the normalized `RuntimeRequest`/`RuntimeResponse` contracts, capability validation, diagnostics, multi-step plan metadata and thin adapters that delegate to existing providers (text/vision, audio, image generation). Chat wraps its pipeline with `prepare_chat`; image generation routes through `ImageGenerationAdapter`.
+- Capability checks reject image input on text-only models, document context on local models, raw audio on chat models, and image/audio output on chat models before any provider request.
+- Streaming SSE keeps existing events and adds safe diagnostics (`identity`, `provider_model`, `task`, modalities, resolution source, plan, duration, retry/cancellation state, error category). Opt-in fallback runs only for transient provider errors.
+- The frontend never silently changes the selected model: attaching an image to a text-only model shows the incompatibility and an explicit switch action; automatic selection passes the chosen model as an explicit request override.
+
 ## Frontend
 
 - Next.js App Router, strict TypeScript, Tailwind for layout, dedicated CSS for the WebGL components.

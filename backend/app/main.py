@@ -79,7 +79,12 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
-    expose_headers=["X-Request-ID"],
+    expose_headers=[
+        "X-Request-ID",
+        "X-Audio-Model",
+        "X-Audio-Provider",
+        "X-Audio-Duration-Ms",
+    ],
     max_age=600,
 )
 

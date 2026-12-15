@@ -9,12 +9,15 @@ All keys are read only by the backend. Never add them to Vercel, `NEXT_PUBLIC_*`
 | Provider | Env key | Public model ID | Default remote ID | Vision | Streaming |
 | --- | --- | --- | --- | --- | --- |
 | xAI | `XAI_API_KEY` | `XAI_MODEL` value (default `grok-4.7`) | same | Grok 3/4 names | yes |
-| Google | `GEMINI_API_KEY` | `GEMINI_MODEL` value (default `gemini-3.8-flash`) | same | yes | yes |
-| Groq text | `GROQ_API_KEY` | `groq-text` | `openai/gpt-oss-120b` | no | yes |
-| Groq vision | `GROQ_API_KEY` | `groq-vision` | `qwen/qwen3.8-27b` | yes | yes |
+| Google | `GEMINI_API_KEY` | `dk_alpha` (legacy `GEMINI_MODEL` value) | `GEMINI_MODEL` (default `gemini-3.8-flash`) | yes | yes |
+| Groq text | `GROQ_API_KEY` | `dk_beta` (legacy `groq-text`) | `GROQ_TEXT_MODEL` (default `openai/gpt-oss-120b`) | no | yes |
+| Groq vision | `GROQ_API_KEY` | `dk_gamma` (legacy `groq-vision`) | `GROQ_VISION_MODEL` (default `qwen/qwen3.8-27b`) | yes | yes |
+| Browser local | none | `dk_delta` (legacy `local:qwen2.5-0.5b-instruct`) | `onnx-community/Qwen2.5-0.5B-Instruct` (Transformers.js) | no | yes |
 | Hugging Face | `HF_TOKEN` + `HF_HOSTED_ENABLED` | `hf:<org/model>` | `<org/model>:<provider>` | if the model accepts images | yes |
 
 The catalog is built at request time from configured keys. A provider with no key is listed in the status panel as **Not configured** and its models do not appear in the picker.
+
+Curated capability metadata is tied to known provider model IDs. An unknown custom `XAI_MODEL`, `GEMINI_MODEL`, `GROQ_TEXT_MODEL` or `GROQ_VISION_MODEL` is treated conservatively as text-only with a 32k context and 4k output limit. A configured model ID that does not support image input therefore cannot inherit a vision claim. Groq's `qwen/qwen3.8-27b` carries the `preview` flag.
 
 ## Default routing order
 
@@ -29,7 +32,7 @@ Fallback is disabled unless both are true:
 1. `ALLOW_PROVIDER_FALLBACK=true` on the backend.
 2. The client sends `allow_fallback: true` for that request.
 
-The fallback must be configured and support the requested capability. Before switching, the stream emits a `warning` event and a `provider` event with the provider and model actually used. The final answer's model label is the model that produced it.
+The fallback must be configured and support the requested capability. Only transient failures (`provider_timeout`, `hf_timeout`, `provider_rate_limited`, `provider_unavailable`, `hf_stream_interrupted`) are eligible. Authentication failures, capability mismatches and bad requests never switch provider. The generic fallback switch only permits free-tier candidates; a paid provider is never selected automatically by this switch. Before switching, the stream emits a `warning` event and a `provider` event with the provider and model actually used. The final answer's model label is the model that produced it. Local models never fall back to hosted models.
 
 ## Status endpoint
 

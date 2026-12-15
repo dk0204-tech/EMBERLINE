@@ -4,6 +4,8 @@
 
 Emberline uses real hosted inference through independent providers: xAI (Grok), Google Gemini, Groq and optionally Hugging Face Inference Providers. Answers stream from a real model, OCR runs on a real Tesseract engine, and Image Studio returns actual generated JPEGs. There are no simulated responses and no placeholder images.
 
+Curated model identities are `dk_alpha` (Gemini), `dk_beta` (Groq text), `dk_gamma` (Groq vision) and `dk_delta` (local browser Qwen). These are display aliases: provider requests still use the real configured provider model IDs, legacy stored IDs keep resolving, and discovered Hugging Face or installed local models are not renamed. See [EMBERLINE_PHASE_10_REPORT.md](EMBERLINE_PHASE_10_REPORT.md).
+
 - Model Hub: search, filter and sort public Hugging Face repositories, inspect real metadata, compare provider availability and save models locally
 - Local Models: discover, assess, install and run browser-local ONNX text-generation models with pinned revisions
 - Landing: cinematic amber composition with the CrystalizedBall core, a PlasmaWave atmosphere and a NeonGlyphs signal field

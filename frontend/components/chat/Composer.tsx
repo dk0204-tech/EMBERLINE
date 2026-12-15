@@ -5,11 +5,11 @@ import { ArrowUp, ChevronDown, FileText, ImagePlus, Mic, Paperclip, Square, X } 
 import GlassSurface from '@/components/ai/GlassSurface';
 import { AudioRecorder } from '@/components/audio/AudioRecorder';
 import { prepareImage } from '@/lib/image';
-import { modelSummary, verificationShort } from '@/lib/models';
+import { modelOptionLabel, modelSummary } from '@/lib/models';
+import { displayModelName } from '@/lib/model-identity';
 import {
   LOCAL_MODEL_ATTACHMENT_NOTICE,
   describeLocalState,
-  isLocalModelId,
 } from '@/lib/local-inference/model-config';
 import type { LocalState } from '@/lib/local-inference/types';
 import type { DocumentSummary, ImageAttachment, ModelInfo } from '@/lib/types';
@@ -59,11 +59,13 @@ export function Composer({
   const [value, setValue] = useState('');
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [imageError, setImageError] = useState<string | null>(null);
+  const [visionNotice, setVisionNotice] = useState<string | null>(null);
   const [busyAttachment, setBusyAttachment] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const selectedModel = models.find((item) => item.id === model) ?? null;
+  const visionModel = models.find((item) => item.vision) ?? null;
 
   useEffect(() => {
     if (!draft) return;
@@ -81,10 +83,19 @@ export function Composer({
       setImageError(LOCAL_MODEL_ATTACHMENT_NOTICE);
       return;
     }
+    // Manual model selection wins: never silently send an image to a
+    // text-only model and never switch the selected model without approval.
+    if (images.length > 0 && selectedModel && !selectedModel.vision) {
+      setImageError(
+        `${displayModelName(selectedModel.id)} cannot read images. Remove the image or use the explicit switch button.`,
+      );
+      return;
+    }
     onSend(value.trim(), images.length ? images : undefined);
     setValue('');
     setImages([]);
     setImageError(null);
+    setVisionNotice(null);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
 
@@ -97,12 +108,18 @@ export function Composer({
     }
     setBusyAttachment(true);
     setImageError(null);
+    setVisionNotice(null);
     try {
       const prepared = await prepareImage(file);
       setImages((current) => [...current.slice(0, 3), { mime: prepared.mime, data: prepared.data }]);
-      const visionModel = models.find((item) => item.vision);
       const active = models.find((item) => item.id === model);
-      if (visionModel && !active?.vision) onModelChange(visionModel.id);
+      if (visionModel && !active?.vision) {
+        // Show the incompatibility and an explicit switch action instead of
+        // changing the user's selected model silently.
+        setVisionNotice(
+          `${active ? displayModelName(active.id) : 'The selected model'} cannot read images. Switch to ${visionModel.label} to send this image, or remove the image.`,
+        );
+      }
     } catch (error) {
       setImageError((error as Error).message);
     } finally {
@@ -163,13 +180,36 @@ export function Composer({
                     <button
                       type="button"
                       className="icon-btn !h-5 !w-5"
-                      onClick={() => setImages((current) => current.filter((_, i) => i !== index))}
+                      onClick={() => {
+                        const next = images.filter((_, i) => i !== index);
+                        setImages(next);
+                        if (next.length === 0) setVisionNotice(null);
+                      }}
                       aria-label={`Remove image ${index + 1}`}
                     >
                       <X size={11} />
                     </button>
                   </div>
                 ))}
+              </div>
+            ) : null}
+
+            {visionNotice && images.length > 0 ? (
+              <div className="attachment-row" role="status">
+                <span className="text-[0.68rem] text-[var(--muted)]">{visionNotice}</span>
+                {visionModel ? (
+                  <button
+                    type="button"
+                    className="btn-ghost !px-2 !py-1 !text-[0.65rem]"
+                    onClick={() => {
+                      onModelChange(visionModel.id);
+                      setVisionNotice(null);
+                      setImageError(null);
+                    }}
+                  >
+                    Switch to {visionModel.label}
+                  </button>
+                ) : null}
               </div>
             ) : null}
 
@@ -279,17 +319,22 @@ export function Composer({
                     ) : null}
                     {models.map((item) => (
                       <option key={item.id} value={item.id}>
-                        {item.label}
-                        {item.vision ? ' · vision' : ''}
-                        {item.provider && !isLocalModelId(item.id) ? ` · ${item.provider}` : ''}
-                        {` · ${verificationShort(item)}`}
+                        {modelOptionLabel(item)}
                       </option>
                     ))}
                   </select>
                   <ChevronDown size={12} />
                 </div>
                 {selectedModel ? (
-                  <span className="model-meta" aria-live="polite">
+                  <span
+                    className="model-meta"
+                    aria-live="polite"
+                    title={
+                      selectedModel.underlying_model || selectedModel.remote_id
+                        ? `Provider ${selectedModel.provider} · model ${selectedModel.underlying_model || selectedModel.remote_id}`
+                        : undefined
+                    }
+                  >
                     {modelSummary(selectedModel)}
                   </span>
                 ) : null}

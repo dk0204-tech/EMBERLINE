@@ -522,7 +522,7 @@ def test_hosted_model_is_registered_but_defaults_are_preserved() -> None:
     assert hosted["licence"] == "llama3.3"
     assert hosted["execution_mode"] == "hosted"
     assert hosted["vision"] is False
-    assert router.default_model() == "gemini-3.8-flash"
+    assert router.default_model() == "dk_alpha"
     gemini = next(model for model in models if model["provider"] == "gemini")
     assert gemini["execution_mode"] == "cloud"
 

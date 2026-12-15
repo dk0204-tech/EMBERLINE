@@ -54,7 +54,7 @@ const DEFAULTS: AppSettings = {
   quality: 'auto',
   reducedMotion: false,
   theme: 'dark',
-  allowFallback: true,
+  allowFallback: false,
   orchestrationRecommendationOnly: true,
   orchestrationAutomaticSelection: false,
   orchestrationExecutionPreference: 'balanced',

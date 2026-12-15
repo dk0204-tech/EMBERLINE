@@ -1,7 +1,14 @@
 /** Installed browser model records and cache management. */
 
 import type { ModelInfo } from '../types';
-import { LOCAL_MODEL_CACHE_NAME, LOCAL_MODEL_ID, LOCAL_MODEL_INFO, LOCAL_MODEL_SPEC } from './model-config';
+import {
+  DK_DELTA_ID,
+  DK_DELTA_MODEL_INFO,
+  LOCAL_MODEL_CACHE_NAME,
+  LOCAL_MODEL_ID,
+  LOCAL_MODEL_INFO,
+  LOCAL_MODEL_SPEC,
+} from './model-config';
 import type { LocalModelSpec } from './types';
 
 export interface LocalInstall {
@@ -122,7 +129,7 @@ export function specForModelId(
   id: string | null | undefined,
   installs?: LocalInstall[],
 ): LocalModelSpec | null {
-  if (id === LOCAL_MODEL_ID) return LOCAL_MODEL_SPEC;
+  if (id === LOCAL_MODEL_ID || id === DK_DELTA_ID) return LOCAL_MODEL_SPEC;
   if (!id?.startsWith('local:')) return null;
   const install = findInstall(installs ?? loadInstalls(), id);
   return install ? installSpec(install) : null;
@@ -272,4 +279,4 @@ export function formatInstalledDate(value: number): string {
   }
 }
 
-export { LOCAL_MODEL_INFO };
+export { DK_DELTA_MODEL_INFO, LOCAL_MODEL_INFO };

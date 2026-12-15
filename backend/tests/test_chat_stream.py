@@ -73,6 +73,29 @@ async def test_stream_provider_error_is_structured(client: AsyncClient, sse_even
     assert error["code"] == "provider_rate_limited"
 
 
+async def test_fallback_reports_candidate_model_and_provider_model(
+    client: AsyncClient, settings, sse_events, monkeypatch
+) -> None:
+    settings.groq_api_key = "test-groq-key"
+    settings.allow_provider_fallback = True
+    monkeypatch.setattr("app.api.routes.chat.get_settings", lambda: settings)
+    failing = FakeProvider(fail=True)
+    fallback = FakeProvider(chunks=["Fallback answer."])
+    fallback.name = "groq"
+    client._transport.app.state.router.providers["gemini"] = failing  # type: ignore[attr-defined]
+    client._transport.app.state.router.providers["groq"] = fallback  # type: ignore[attr-defined]
+    payload = body()
+    payload["allow_fallback"] = True
+    response = await client.post("/api/v1/chat/stream", json=payload)
+    events = sse_events(response.text)
+    done = [data for name, data in events if name == "done"][-1]
+    assert done["text"] == "Fallback answer."
+    assert done["model"] == "dk_beta"
+    assert done["provider"] == "groq"
+    assert done["provider_model"] == "openai/gpt-oss-120b"
+    assert any(name == "provider" and data["model"] == "dk_beta" for name, data in events)
+
+
 async def test_stream_rejects_empty_and_non_user_last_message(client: AsyncClient) -> None:
     bad = body()
     bad["messages"][-1]["content"] = "   "

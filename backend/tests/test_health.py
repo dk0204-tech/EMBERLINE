@@ -29,6 +29,6 @@ async def test_models_returns_allowlist(client: AsyncClient) -> None:
     assert response.status_code == 200
     body = response.json()
     ids = [m["id"] for m in body["models"]]
-    assert "gemini-3.8-flash" in ids
+    assert "dk_alpha" in ids
     assert body["default"]
     assert "test-gemini-key" not in response.text

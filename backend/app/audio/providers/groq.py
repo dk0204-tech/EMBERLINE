@@ -20,7 +20,7 @@ from app.audio.interfaces import (
     TranscriptSegment,
     Voice,
 )
-from app.audio.providers.base import HostedAudioProvider, decode_json
+from app.audio.providers.base import HostedAudioProvider, decode_json, safe_upstream_code
 from app.core.errors import AppError
 
 BASE_URL = "https://api.groq.com/openai/v1"
@@ -135,7 +135,7 @@ class GroqAudioProvider(HostedAudioProvider):
         except Exception as exc:  # noqa: BLE001 - mapped below
             raise self._transport_error(exc) from exc
         if response.status_code != 200:
-            raise self._status_error(response.status_code)
+            raise self._status_error(response.status_code, safe_upstream_code(response))
         payload = decode_json(response, "groq")
         text = payload.get("text")
         if not isinstance(text, str):
@@ -181,6 +181,12 @@ class GroqAudioProvider(HostedAudioProvider):
                 "This Groq speech model is not available in Emberline.",
                 400,
             )
+        if request.output_format != "wav":
+            raise AppError(
+                "audio_format_unsupported",
+                "Groq Orpheus supports only WAV output.",
+                400,
+            )
         if len(request.text) > 200:
             raise AppError(
                 "text_too_long",
@@ -209,9 +215,21 @@ class GroqAudioProvider(HostedAudioProvider):
         except Exception as exc:  # noqa: BLE001
             raise self._transport_error(exc) from exc
         if response.status_code != 200:
-            raise self._status_error(response.status_code)
+            raise self._status_error(response.status_code, safe_upstream_code(response))
         if not response.content:
             raise AppError("empty_response", "Groq returned no audio.", 502)
+        # Groq Orpheus is documented as WAV. Reject HTML/JSON error pages and
+        # other non-WAV bodies, including files without the WAVE form marker.
+        if (
+            len(response.content) < 12
+            or response.content[:4] not in (b"RIFF", b"RF64")
+            or response.content[8:12] != b"WAVE"
+        ):
+            raise AppError(
+                "provider_error",
+                "Groq returned an invalid audio response.",
+                502,
+            )
         return SpeechResult(
             data=response.content,
             mime="audio/wav",

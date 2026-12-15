@@ -20,6 +20,9 @@ export interface ChatMessage {
   images?: ImageAttachment[];
   model?: string;
   provider?: string;
+  providerModel?: string;
+  task?: string;
+  durationMs?: number;
   sources?: SourceRef[];
   createdAt: number;
   error?: string;
@@ -82,6 +85,21 @@ export interface ModelInfo {
   status_reason?: string | null;
   provider_model_id?: string;
   hosted_provider?: string;
+  identity?: string;
+  curated?: boolean;
+  legacy_ids?: string[];
+  underlying_model?: string;
+  remote_id?: string;
+  preview?: boolean;
+  document_context?: boolean;
+  audio_input?: boolean;
+  audio_transcription?: boolean;
+  audio_generation?: boolean;
+  image_generation?: boolean;
+  structured_output?: boolean;
+  input_modalities?: string[];
+  output_modalities?: string[];
+  text?: boolean;
 }
 
 export interface ModelsResponse {

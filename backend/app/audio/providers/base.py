@@ -51,9 +51,14 @@ class HostedAudioProvider:
             )
         return self._owned_client
 
-    def _status_error(self, status: int) -> ProviderError:
+    def _status_error(self, status: int, upstream_code: str | None = None) -> ProviderError:
         name = self.label or label_for(self.name)
-        logger.warning("%s_audio_error status=%s", self.name, status)
+        logger.warning(
+            "%s_audio_error status=%s upstream_code=%s",
+            self.name,
+            status,
+            upstream_code or "none",
+        )
         if status == 413:
             return ProviderError(
                 "audio_too_large",
@@ -84,9 +89,10 @@ class HostedAudioProvider:
                 f"{name} is temporarily unavailable.",
                 503,
             )
+        suffix = f" [{upstream_code}]" if upstream_code else ""
         return ProviderError(
             "provider_error",
-            f"The {name} audio request failed ({status}).",
+            f"The {name} audio request failed ({status}){suffix}.",
             502,
         )
 
@@ -114,6 +120,29 @@ class HostedAudioProvider:
         if self._owned_client is not None:
             await self._owned_client.aclose()
             self._owned_client = None
+
+
+def safe_upstream_code(response: httpx.Response) -> str | None:
+    """Extract a short machine error code, never a message or echo of user input."""
+    import re
+
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    error = payload.get("error")
+    candidates: list[object] = []
+    if isinstance(error, dict):
+        candidates.extend([error.get("code"), error.get("type")])
+    elif isinstance(error, str):
+        candidates.append(error)
+    candidates.append(payload.get("code"))
+    for candidate in candidates:
+        if isinstance(candidate, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", candidate):
+            return candidate
+    return None
 
 
 def decode_json(response: httpx.Response, provider: str) -> dict[str, object]:

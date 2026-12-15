@@ -48,9 +48,16 @@ class TaskType(Enum):
     INFORMATION_EXTRACTION = "information-extraction"
     RESEARCH_ASSISTANCE = "research-assistance"
 
+    # Knowledge extended (Phase 10)
+    TRANSLATION = "translation"
+    DOCUMENT_QUESTION_ANSWERING = "document-question-answering"
+    DOCUMENT_SUMMARISATION = "document-summarisation"
+
     # Modal
     IMAGE_UNDERSTANDING = "image-understanding"
     IMAGE_GENERATION = "image-generation"
+    AUDIO_TRANSCRIPTION = "audio-transcription"
+    SPEECH_GENERATION = "speech-generation"
 
 
 @dataclass
@@ -104,15 +111,34 @@ _MODAL_KEYWORDS = {
 }
 
 
-def classify_task(prompt: str) -> TaskProfile:
+def classify_task(
+    prompt: str,
+    *,
+    has_images: bool = False,
+    has_documents: bool = False,
+    has_audio: bool = False,
+    output_modality: str = "text",
+) -> TaskProfile:
     """Classify a prompt into a TaskProfile using explicit keyword matching.
 
     This is a best-effort, transparent heuristic — it does not perform
     semantic inference and does not claim accurate classification.
-    Unknown or unmatched prompts return a general profile.
+    Unknown or unmatched prompts return a general profile. Attached
+    modalities are explicit inputs, not guesses from prompt wording.
     """
     if not prompt:
-        return TaskProfile(category=TaskCategory.GENERAL)
+        types: list[TaskType] = []
+        if has_images:
+            types.append(TaskType.IMAGE_UNDERSTANDING)
+        if has_documents:
+            types.append(TaskType.DOCUMENT_QUESTION_ANSWERING)
+        if has_audio:
+            types.append(TaskType.AUDIO_TRANSCRIPTION)
+        if output_modality == "image":
+            types.append(TaskType.IMAGE_GENERATION)
+        if output_modality == "audio":
+            types.append(TaskType.SPEECH_GENERATION)
+        return TaskProfile(category=TaskCategory.GENERAL, types=tuple(types))
 
     lowered = prompt.lower().strip()
 
@@ -171,6 +197,29 @@ def classify_task(prompt: str) -> TaskProfile:
     if scores[TaskCategory.MODAL] > 0 and has_image:
         types.append(TaskType.IMAGE_UNDERSTANDING)
 
+    # Phase 10 explicit modality/task signals. These are only added when the
+    # corresponding modality is actually attached or requested.
+    lowered_words = {"translate", "translation"}
+    if any(word in lowered for word in lowered_words):
+        if TaskType.TRANSLATION not in types:
+            types.append(TaskType.TRANSLATION)
+    if has_documents:
+        summary_terms = {"summarize", "summary", "tl;dr", "condense", "key points"}
+        if any(term in lowered for term in summary_terms):
+            types.append(TaskType.DOCUMENT_SUMMARISATION)
+        types.append(TaskType.DOCUMENT_QUESTION_ANSWERING)
+    if has_images and TaskType.IMAGE_UNDERSTANDING not in types:
+        types.append(TaskType.IMAGE_UNDERSTANDING)
+    if has_audio:
+        types.append(TaskType.AUDIO_TRANSCRIPTION)
+    if output_modality == "image":
+        types.append(TaskType.IMAGE_GENERATION)
+    if output_modality == "audio":
+        types.append(TaskType.SPEECH_GENERATION)
+
+    # Deduplicate while preserving order.
+    types = list(dict.fromkeys(types))
+
     description = (
         f"Classified as {best.value} ({scores[best]} keyword match{'es' if scores[best] != 1 else ''})"
         if scores[best] > 0
@@ -208,8 +257,14 @@ def task_description(task_type: TaskType) -> str:
         TaskType.INFORMATION_EXTRACTION: "Extract key information from text",
         TaskType.RESEARCH_ASSISTANCE: "Assist with research and sources",
 
+        TaskType.TRANSLATION: "Translate text between languages",
+        TaskType.DOCUMENT_QUESTION_ANSWERING: "Answer questions using document context",
+        TaskType.DOCUMENT_SUMMARISATION: "Summarize uploaded documents",
+
         TaskType.IMAGE_UNDERSTANDING: "Describe or analyze images",
         TaskType.IMAGE_GENERATION: "Generate or create images",
+        TaskType.AUDIO_TRANSCRIPTION: "Transcribe audio to text",
+        TaskType.SPEECH_GENERATION: "Generate speech audio from text",
     }
     return descriptions.get(task_type, "Task")
 

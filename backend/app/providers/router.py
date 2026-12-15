@@ -16,6 +16,13 @@ from app.providers.huggingface import (
     HostedModelCatalog,
 )
 from app.providers.xai import XAIProvider
+from app.services.model_identity import (
+    curated_identities_payload,
+    feature_capabilities_payload,
+    hosted_model_profile,
+    legacy_ids_for,
+    resolve_identity_id,
+)
 from app.services.model_status import (
     STATUS_LABELS,
     InferenceVerificationStore,
@@ -30,21 +37,42 @@ logger = logging.getLogger("emberline.router")
 def _gemini_models(settings: Settings) -> list[ModelInfo]:
     if not settings.gemini_api_key:
         return []
+    profile = hosted_model_profile(settings.gemini_model)
     return [
         ModelInfo(
-            id=settings.gemini_model,
-            label=f"Gemini · {settings.gemini_model}",
+            id="dk_alpha",
+            label="dk_alpha",
             provider="gemini",
             capabilities=ModelCapabilities(
-                vision=True,
-                image_types=("image/png", "image/jpeg", "image/webp", "image/gif"),
-                context_window=1_048_576,
-                max_output_tokens=8_192,
+                vision=profile.vision,
+                image_types=profile.image_types,
+                context_window=profile.context_window,
+                max_output_tokens=profile.max_output_tokens,
+                document_context=profile.document_context,
             ),
-            description="Google Gemini multimodal model, configured by GEMINI_MODEL.",
+            description="Curated Emberline multimodal model for text and image understanding.",
             free_tier=True,
+            identity="dk_alpha",
+            curated=True,
+            legacy_ids=tuple(dict.fromkeys(("gemini-3.8-flash", settings.gemini_model))),
+            preview=profile.preview,
         )
     ]
+
+
+def _xai_capabilities(model_id: str) -> ModelCapabilities:
+    model = model_id.strip()
+    if model == "grok-4.7":
+        return ModelCapabilities(
+            vision=True,
+            image_types=VISION_TYPES,
+            context_window=500_000,
+            max_output_tokens=16_384,
+        )
+    if model.startswith(("grok-3", "grok-4")):
+        # Known Grok family image input, but unknown limits fail conservative.
+        return ModelCapabilities(vision=True, image_types=VISION_TYPES)
+    return ModelCapabilities()
 
 
 def _xai_models(settings: Settings) -> list[ModelInfo]:
@@ -55,12 +83,7 @@ def _xai_models(settings: Settings) -> list[ModelInfo]:
             id=settings.xai_model,
             label=f"Grok · {settings.xai_model}",
             provider="xai",
-            capabilities=ModelCapabilities(
-                vision=settings.xai_model.startswith("grok-4") or settings.xai_model.startswith("grok-3"),
-                image_types=VISION_TYPES,
-                context_window=500_000,
-                max_output_tokens=16_384,
-            ),
+            capabilities=_xai_capabilities(settings.xai_model),
             description="xAI Grok model, configured by XAI_MODEL. Billed through xAI credits.",
             free_tier=False,
         )
@@ -70,33 +93,43 @@ def _xai_models(settings: Settings) -> list[ModelInfo]:
 def _groq_models(settings: Settings) -> list[ModelInfo]:
     if not settings.groq_api_key:
         return []
-    return [
-        ModelInfo(
-            id="groq-text",
-            label="Groq · text",
-            provider="groq",
-            capabilities=ModelCapabilities(
-                vision=False,
-                context_window=131_072,
-                max_output_tokens=8_192,
-            ),
-            description=f"Groq text model: {settings.groq_text_model}.",
-            free_tier=True,
+    entries: list[ModelInfo] = []
+    for identity, legacy, remote, description in (
+        (
+            "dk_beta",
+            "groq-text",
+            settings.groq_text_model,
+            "Curated Emberline fast text model for general conversation and code.",
         ),
-        ModelInfo(
-            id="groq-vision",
-            label="Groq · vision",
-            provider="groq",
-            capabilities=ModelCapabilities(
-                vision=True,
-                image_types=VISION_TYPES,
-                context_window=131_072,
-                max_output_tokens=8_192,
-            ),
-            description=f"Groq multimodal model: {settings.groq_vision_model}.",
-            free_tier=True,
+        (
+            "dk_gamma",
+            "groq-vision",
+            settings.groq_vision_model,
+            "Curated Emberline vision model for image understanding and documents.",
         ),
-    ]
+    ):
+        profile = hosted_model_profile(remote)
+        entries.append(
+            ModelInfo(
+                id=identity,
+                label=identity,
+                provider="groq",
+                capabilities=ModelCapabilities(
+                    vision=profile.vision,
+                    image_types=profile.image_types,
+                    context_window=profile.context_window,
+                    max_output_tokens=profile.max_output_tokens,
+                    document_context=profile.document_context,
+                ),
+                description=description,
+                free_tier=True,
+                identity=identity,
+                curated=True,
+                legacy_ids=(legacy,),
+                preview=profile.preview,
+            )
+        )
+    return entries
 
 
 def _huggingface_models(
@@ -172,7 +205,7 @@ class ModelRouter:
         for model in _groq_models(self.settings):
             remote = (
                 self.settings.groq_text_model
-                if model.id == "groq-text"
+                if model.identity == "dk_beta"
                 else self.settings.groq_vision_model
             )
             pairs.append((model, remote))
@@ -220,6 +253,7 @@ class ModelRouter:
         for info, remote_id in self._catalog():
             payload = info.as_dict()
             payload["remote_id"] = remote_id
+            payload["underlying_model"] = remote_id
             payload["configured"] = True
             provider_name = str(payload["provider"])
             provider_available = self._provider_available(provider_name)
@@ -242,6 +276,10 @@ class ModelRouter:
             )
             provider_model_id = remote_id
             inference_provider = provider_name
+            if info.curated:
+                payload["provider_model_id"] = remote_id
+                # Frontend can show concise provider metadata without secrets.
+                payload["curated_provider"] = provider_name
             if provider_name == "huggingface":
                 hosted = self.hf_catalog.get(info.id)
                 if hosted is not None:
@@ -347,8 +385,9 @@ class ModelRouter:
         return None
 
     def info_for(self, model_id: str) -> dict[str, object] | None:
+        canonical = resolve_identity_id(model_id, self.settings) or model_id
         for model in self.available_models():
-            if model["id"] == model_id:
+            if model["id"] == canonical:
                 return model
         return None
 
@@ -363,7 +402,29 @@ class ModelRouter:
                 "No AI provider is configured. Add XAI_API_KEY, GEMINI_API_KEY, GROQ_API_KEY "
                 "or HF_TOKEN with HF_HOSTED_ENABLED=true on the server."
             )
-        chosen = model_id or self.default_model(vision)
+        if model_id:
+            canonical = resolve_identity_id(model_id, self.settings)
+            if canonical == "dk_delta":
+                raise AppError(
+                    "model_local_only",
+                    "dk_delta runs locally in your browser and cannot execute on the server.",
+                    400,
+                )
+            if canonical is None:
+                # Non-curated executable entries (xAI, hosted Hugging Face ids)
+                # keep their own stable ids and are never renamed.
+                if any(str(m["id"]) == model_id for m in models):
+                    canonical = model_id
+                else:
+                    known_ids = [str(m["id"]) for m in models]
+                    raise AppError(
+                        "model_not_available",
+                        f"Model '{model_id}' is not enabled. Available: {', '.join(known_ids)}.",
+                        400,
+                    )
+            chosen = canonical
+        else:
+            chosen = self.default_model(vision)
         for model in models:
             if model["id"] != chosen:
                 continue
@@ -381,20 +442,40 @@ class ModelRouter:
             400,
         )
 
-    def fallback_for(self, vision: bool) -> dict[str, object] | None:
-        """Return a different configured model with the same capability, if allowed."""
+    def fallback_for(
+        self,
+        vision: bool,
+        exclude: str | None = None,
+        *,
+        allow_paid: bool = False,
+    ) -> dict[str, object] | None:
+        """Return a different configured model with the same capability, if allowed.
+
+        The generic fallback switch never authorizes a paid provider switch.
+        A non-free candidate needs a separate explicit paid consent path.
+        """
         if not self.settings.allow_provider_fallback:
             return None
-        return self.default_model_info(vision)
+        for candidate in self._preferred():
+            if vision and not candidate["vision"]:
+                continue
+            if exclude and candidate["id"] == exclude:
+                continue
+            if not allow_paid and candidate.get("free_tier") is not True:
+                continue
+            return candidate
+        return None
 
     def model_id_for(self, model_id: str | None, vision: bool = False) -> str:
         if model_id:
-            return model_id
+            return resolve_identity_id(model_id, self.settings) or model_id
         return self.default_model(vision) or ""
 
     def catalog_public(self) -> dict[str, object]:
         return {
             "models": self.available_models(),
+            "identities": curated_identities_payload(self.settings),
+            "feature_capabilities": feature_capabilities_payload(self.settings),
             "default": self.default_model(),
             "default_vision": self.default_model(vision=True),
             "fallback_enabled": self.settings.allow_provider_fallback,

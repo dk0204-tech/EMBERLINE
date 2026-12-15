@@ -1,11 +1,13 @@
 import type { ChatMessage, ModelInfo } from '../types';
+import { resolveModelAlias } from '../model-identity';
 import type { LocalChatTurn, LocalDevice, LocalModelSpec, LocalState } from './types';
 
 /**
- * Optional browser-local model. The id is namespaced so it can never collide
- * with a cloud model id from the backend registry.
+ * Optional browser-local model. Managed/local installs keep the `local:`
+ * namespace; the built-in Qwen model is publicly shown as `dk_delta`.
  */
 export const LOCAL_MODEL_ID = 'local:qwen2.5-0.5b-instruct';
+export const DK_DELTA_ID = 'dk_delta';
 export const LOCAL_MODEL_LABEL = 'Local · Qwen2.5 0.5B Instruct';
 export const LOCAL_MODEL_DISPLAY_NAME = 'Qwen2.5-0.5B-Instruct';
 export const LOCAL_MODEL_PROVIDER = 'browser-local';
@@ -68,16 +70,36 @@ export const LOCAL_MODEL_INFO: ModelInfo = {
 };
 
 export function isLocalModelId(id: string | null | undefined): boolean {
-  return Boolean(id && id.startsWith('local:'));
+  return Boolean(id && (id.startsWith('local:') || id === DK_DELTA_ID));
 }
 
-/** Return a stored conversation model only when the current list offers it. */
+/** Public selector entry for the built-in local model. */
+export const DK_DELTA_MODEL_INFO: ModelInfo = {
+  ...LOCAL_MODEL_INFO,
+  id: DK_DELTA_ID,
+  label: DK_DELTA_ID,
+  description:
+    'Curated local text model (Qwen2.5 0.5B Instruct) that runs in this browser tab. Downloads about 400 MB on first use.',
+};
+
+/**
+ * Return a stored conversation model only when the current list offers it.
+ * Historical aliases (gemini-3.8-flash, groq-text, groq-vision,
+ * local:qwen2.5-0.5b-instruct) resolve to their canonical identity.
+ */
 export function restoreModelId(
   candidate: string | null | undefined,
-  models: Pick<ModelInfo, 'id'>[],
+  models: Pick<ModelInfo, 'id' | 'legacy_ids'>[],
 ): string | null {
   if (!candidate) return null;
-  return models.some((item) => item.id === candidate) ? candidate : null;
+  const direct = resolveModelAlias(
+    candidate,
+    models.map((item) => item.id),
+  );
+  if (direct) return direct;
+  // Backend-provided legacy IDs include a configured custom GEMINI_MODEL.
+  const legacy = models.find((item) => item.legacy_ids?.includes(candidate));
+  return legacy ? legacy.id : null;
 }
 
 export function deviceLabel(device: LocalDevice | null): string {

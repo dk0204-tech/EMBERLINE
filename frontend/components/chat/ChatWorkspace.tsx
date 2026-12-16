@@ -99,7 +99,7 @@ function download(name: string, content: string, type: string) {
 
 export function ChatWorkspace() {
   const { user, token, enabled: authEnabled, signIn, signUp, signOut } = useAuth();
-  const { settings } = useSettings();
+  const { settings, update } = useSettings();
   const [config, setConfig] = useState<PublicConfig | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -391,6 +391,8 @@ export function ChatWorkspace() {
     conversationId: activeId,
     token,
     allowFallback: settings.allowFallback,
+    responseMode: settings.responseMode,
+    responseLength: settings.responseLength,
     onExchange: handleExchange,
   });
 
@@ -702,6 +704,20 @@ export function ChatWorkspace() {
 
   const activeModel = modelOptions.find((item) => item.id === model);
   const lastAssistantId = [...chat.messages].reverse().find((message) => message.role === 'assistant')?.id;
+  const localTaskUnsuitable = Boolean(
+    localMode &&
+      [
+        'reasoning',
+        'mathematics',
+        'coding',
+        'summarisation',
+        'research',
+        'document-qa',
+        'document-summary',
+        'data-analysis',
+        'long-form-writing',
+      ].includes(orchestrationTask),
+  );
 
   return (
     <div className="app-shell">
@@ -815,6 +831,17 @@ export function ChatWorkspace() {
             {localNotice}
           </div>
         ) : null}
+        {localTaskUnsuitable ? (
+          <div
+            className="border-b border-[var(--hairline-soft)] px-4 py-2 text-center text-[0.7rem] text-[var(--muted)]"
+            role="status"
+          >
+            dk_delta is a lightweight local model with about 4K context and 256 output tokens.
+            It is not recommended for this task. Hosted models such as dk_beta or dk_alpha may
+            suit it better. Your manual model selection is kept and nothing is switched
+            automatically.
+          </div>
+        ) : null}
 
         <div className="chat-scroll" ref={scrollRef}>
           <div className="chat-body">
@@ -906,6 +933,11 @@ export function ChatWorkspace() {
             localState={chat.local}
             draft={promptSeed}
             onDraftUsed={() => setPromptSeed(null)}
+            responseMode={settings.responseMode}
+            responseLength={settings.responseLength}
+            onResponseModeChange={(mode) => update({ responseMode: mode })}
+            onResponseLengthChange={(length) => update({ responseLength: length })}
+            history={chat.messages}
             voice={{
               enabled: Boolean(transcriptionModel),
               modelLabel: transcriptionModel?.label ?? null,

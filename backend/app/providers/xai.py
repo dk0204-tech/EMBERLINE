@@ -9,14 +9,22 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 
 import httpx
 
 from app.core.config import Settings
 from app.core.errors import ProviderError
-from app.providers.base import ChatProvider, ChatTurn, ImageInput, ModelCapabilities
+from app.providers.base import (
+    ChatProvider,
+    ChatTurn,
+    ImageInput,
+    ModelCapabilities,
+    normalize_finish_reason,
+)
 from app.providers.transport import status_error, transport_error
+from app.services.generation_profiles import GenerationProfile, resolve_generation_profile
 
 logger = logging.getLogger("emberline.provider.xai")
 
@@ -67,24 +75,44 @@ class XAIProvider(ChatProvider):
                 messages.append({"role": turn.role, "content": turn.content})
         return messages
 
-    async def stream_response(
-        self, turns: list[ChatTurn], model: str, system: str | None = None
+    def _body(
+        self,
+        turns: list[ChatTurn],
+        model: str,
+        system: str | None,
+        profile: GenerationProfile | None,
+    ) -> dict[str, object]:
+        resolved = profile or resolve_generation_profile(None, "xai", model)
+        body: dict[str, object] = {
+            "model": model,
+            "messages": self._messages(turns, system),
+            "stream": True,
+            resolved.max_tokens_field: resolved.max_output_tokens,
+        }
+        if resolved.supports_temperature and resolved.temperature is not None:
+            body["temperature"] = resolved.temperature
+        if resolved.supports_top_p and resolved.top_p is not None:
+            body["top_p"] = resolved.top_p
+        return body
+
+    async def _stream(
+        self,
+        turns: list[ChatTurn],
+        model: str,
+        system: str | None,
+        profile: GenerationProfile | None,
+        on_finish: Callable[[str], None] | None,
     ) -> AsyncIterator[str]:
         if not self.configured:
             raise ProviderError("provider_unavailable", "xAI is not configured.", 503)
         client = await self._get_client()
-        body = {
-            "model": model,
-            "messages": self._messages(turns, system),
-            "stream": True,
-            "temperature": 0.7,
-            "max_tokens": 16_384,
-        }
+        body = self._body(turns, model, system, profile)
         headers = {
             "Authorization": f"Bearer {self.settings.xai_api_key}",
             "Content-Type": "application/json",
         }
         emitted = False
+        reported = False
         # The async context manager closes the upstream response when this
         # generator is closed, which cancels the provider request.
         try:
@@ -117,10 +145,14 @@ class XAIProvider(ChatProvider):
                         if delta:
                             emitted = True
                             yield delta
-                        if choice.get("finish_reason") == "content_filter":
+                        reason = normalize_finish_reason(choice.get("finish_reason"))
+                        if reason == "content_filter":
                             raise ProviderError(
                                 "content_filtered", "The model declined this request.", 400
                             )
+                        if reason and on_finish is not None and not reported:
+                            reported = True
+                            on_finish(reason)
         except ProviderError:
             raise
         except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -131,6 +163,26 @@ class XAIProvider(ChatProvider):
                 "xAI returned no text. The request may have been filtered.",
                 502,
             )
+
+    async def stream_response(
+        self, turns: list[ChatTurn], model: str, system: str | None = None
+    ) -> AsyncIterator[str]:
+        async with aclosing(self._stream(turns, model, system, None, None)) as stream:
+            async for delta in stream:
+                yield delta
+
+    async def stream_chat(
+        self,
+        turns: list[ChatTurn],
+        model: str,
+        system: str | None = None,
+        *,
+        profile: GenerationProfile | None = None,
+        on_finish: Callable[[str], None] | None = None,
+    ) -> AsyncIterator[str]:
+        async with aclosing(self._stream(turns, model, system, profile, on_finish)) as stream:
+            async for delta in stream:
+                yield delta
 
     async def model_ids(self) -> set[str] | None:
         """List model ids from the metadata endpoint. No generation happens."""

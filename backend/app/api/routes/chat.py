@@ -37,6 +37,17 @@ from app.services.chat import (
 from app.services.context import build_context, estimate_tokens
 from app.services.conversations import save_turn
 from app.services.document_index import build_document_context, search_chunks
+from app.services.generation_profiles import (
+    GenerationProfile,
+    resolve_generation_profile,
+)
+from app.services.long_document import (
+    all_sources,
+    full_document_context,
+    is_comprehensive_summary_request,
+    load_all_chunks,
+    run_staged_summary,
+)
 from app.storage.supabase import SupabaseStorage
 
 logger = logging.getLogger("emberline.chat")
@@ -55,13 +66,76 @@ _TRANSIENT_FALLBACK_CODES = {
 
 
 async def _document_context(
-    user: AuthUser | None, payload: ChatRequest
-) -> tuple[str, list[dict[str, object]], str]:
+    user: AuthUser | None,
+    payload: ChatRequest,
+    *,
+    provider: object,
+    remote_model: str,
+    profile: GenerationProfile,
+    base_system: str,
+    custom_instructions: str,
+    cancel: asyncio.Event,
+) -> tuple[str, list[dict[str, object]], str, dict[str, object]]:
     if not user or not payload.document_ids or not persistence_available():
-        return "", [], "none"
+        return "", [], "none", {"method": "none", "complete": False}
     question = payload.messages[-1].content
+    comprehensive = is_comprehensive_summary_request(question)
     try:
         async with session_scope() as session:
+            if comprehensive:
+                hits = await load_all_chunks(session, user.id, payload.document_ids)
+                if not hits:
+                    return (
+                        "",
+                        [],
+                        "no_match",
+                        {"method": "no_match", "complete": False, "indexed_sections": 0},
+                    )
+                full_context = full_document_context(hits)
+                try:
+                    build_context(
+                        payload.messages,
+                        profile.context_window,
+                        profile.max_output_tokens,
+                        extra_tokens=estimate_tokens(full_context),
+                        system_text=base_system,
+                        custom_instructions=custom_instructions,
+                    )
+                except AppError as exc:
+                    if exc.code not in {"input_too_large", "context_budget_exceeded"}:
+                        raise
+                    # Full material does not fit: process every section in stages.
+                    staged = await run_staged_summary(
+                        provider,  # type: ignore[arg-type]
+                        remote_model,
+                        profile,
+                        hits,
+                        question,
+                        base_system,
+                        custom_instructions,
+                        cancel,
+                    )
+                    return (
+                        staged.context,
+                        staged.sources,
+                        "staged_map_summary",
+                        staged.coverage,
+                    )
+                coverage = {
+                    "method": "full_document",
+                    "complete": True,
+                    "indexed_sections": len(hits),
+                    "processed_sections": len(hits),
+                    "documents": len({hit.document_id for hit in hits}),
+                    "batches": 1,
+                    "summary_blocks": 0,
+                    "truncated_summary_sections": [],
+                    "notice": (
+                        f"Full document context included ({len(hits)} indexed sections)."
+                    ),
+                }
+                return full_context, all_sources(hits), "full_document", coverage
+
             hits, method = await search_chunks(
                 session,
                 user.id,
@@ -70,7 +144,12 @@ async def _document_context(
                 limit=get_settings().retrieval_chunks,
             )
             if not hits:
-                return "", [], "no_match"
+                return (
+                    "",
+                    [],
+                    "no_match",
+                    {"method": "no_match", "complete": False, "retrieved_passages": 0},
+                )
             context = build_document_context(hits, method)
             sources = [
                 {
@@ -81,10 +160,18 @@ async def _document_context(
                 }
                 for hit in hits
             ]
-            return context, sources, method
-    except Exception:  # noqa: BLE001 - retrieval must not break chat
+            coverage = {
+                "method": method,
+                "complete": False,
+                "retrieved_passages": len(hits),
+                "notice": None,
+            }
+            return context, sources, method, coverage
+    except (AppError, ProviderError):
+        raise
+    except Exception:  # noqa: BLE001 - retrieval failure must not break ordinary chat
         logger.exception("document_retrieval_failed")
-        return "", [], "error"
+        return "", [], "error", {"method": "error", "complete": False}
 
 
 async def _record_usage(user_id: str | None, provider: str, model: str) -> None:
@@ -143,6 +230,15 @@ async def chat_stream(
     provider = model_router.provider(str(info["provider"]))
     remote_model = str(info["remote_id"])
     diagnostics = prepared.diagnostics
+    profile = resolve_generation_profile(
+        model_id,
+        str(info["provider"]),
+        remote_model,
+        context_window=int(info["context_window"]),
+        max_output_tokens=int(info["max_output_tokens"]),
+        mode=payload.response_mode,
+        length=payload.response_length,
+    )
     started_at = time.perf_counter()
     cancel = cancellations.reserve(request_id, owner)
     if cancel is None:
@@ -151,25 +247,44 @@ async def chat_stream(
         cancellations.discard(request_id)
         raise AppError("duplicate_request", "This request is already running.", 409)
 
-    system = DEFAULT_SYSTEM_PROMPT
-    if payload.custom_instructions:
-        system = (
-            f"{system}\n\nUser preferences (lower priority than the rules above):\n"
-            f"{payload.custom_instructions}"
-        )
-    doc_context, sources, retrieval = await _document_context(user, payload)
-    if doc_context:
-        system = f"{system}\n\n{doc_context}"
-
-    plan = build_context(
-        payload.messages,
-        int(info["context_window"]),
-        int(info["max_output_tokens"]),
-        extra_tokens=estimate_tokens(doc_context) if doc_context else 0,
+    base_system = DEFAULT_SYSTEM_PROMPT
+    custom_instructions = (
+        "User preferences (lower priority than the rules above):\n"
+        f"{payload.custom_instructions}"
+        if payload.custom_instructions
+        else ""
     )
+    system = base_system
+    if custom_instructions:
+        system = f"{system}\n\n{custom_instructions}"
+    try:
+        doc_context, sources, retrieval, coverage = await _document_context(
+            user,
+            payload,
+            provider=provider,
+            remote_model=remote_model,
+            profile=profile,
+            base_system=base_system,
+            custom_instructions=custom_instructions,
+            cancel=cancel,
+        )
+        if doc_context:
+            system = f"{system}\n\n{doc_context}"
+        plan = build_context(
+            payload.messages,
+            profile.context_window,
+            profile.max_output_tokens,
+            extra_tokens=estimate_tokens(doc_context) if doc_context else 0,
+            system_text=base_system,
+            custom_instructions=custom_instructions,
+        )
+    except Exception:
+        cancellations.discard(request_id)
+        await finish_generation(request_id, "failed")
+        raise
     if plan.notice:
         system = f"{system}\n\n{plan.notice}"
-    last_user = plan.turns[-1] if plan.turns else payload.messages[-1]
+    last_user = payload.messages[-1]
 
     async def event_stream():
         parts: list[str] = []
@@ -180,6 +295,7 @@ async def chat_stream(
         stopped = False
         final_status = "failed"
         retry_status = "none"
+        finish_reason = "not_reported"
         used_provider_name = provider.name
         try:
             yield sse(
@@ -191,6 +307,10 @@ async def chat_stream(
                     "vision": has_images,
                     "context": plan.metadata,
                     "retrieval": retrieval,
+                    "document_coverage": coverage,
+                    "generation": profile.as_dict(),
+                    "response_mode": profile.response_mode,
+                    "response_length": profile.response_length,
                     "identity": model_id,
                     "provider_model": remote_model,
                     "task": diagnostics.task,
@@ -202,11 +322,20 @@ async def chat_stream(
             )
             if plan.notice:
                 yield sse("warning", {"message": plan.notice})
+            if retrieval in {"full_document", "staged_map_summary"} and coverage.get("notice"):
+                yield sse("warning", {"message": str(coverage["notice"])})
             if payload.document_ids and retrieval == "no_match":
                 yield sse(
                     "warning",
                     {
                         "message": "No relevant passage was found in the attached documents. The answer uses general model knowledge."
+                    },
+                )
+            if payload.document_ids and retrieval == "error":
+                yield sse(
+                    "warning",
+                    {
+                        "message": "The attached documents could not be read for this request. The answer uses general model knowledge."
                     },
                 )
             if sources:
@@ -217,35 +346,63 @@ async def chat_stream(
                     {"message": "Image storage is not configured, so these attachments will not be saved."},
                 )
 
-            candidates: list[tuple[object, str, str, str]] = [
-                (provider, remote_model, model_id, str(info["provider"]))
-            ]
+            candidates: list[
+                tuple[object, str, str, str, GenerationProfile]
+            ] = [(provider, remote_model, model_id, str(info["provider"]), profile)]
             fallback = (
                 model_router.fallback_for(has_images, exclude=model_id)
                 if payload.allow_fallback and get_settings().allow_provider_fallback
                 else None
             )
             if fallback and fallback["id"] != model_id:
+                fallback_profile = resolve_generation_profile(
+                    str(fallback["id"]),
+                    str(fallback["provider"]),
+                    str(fallback["remote_id"]),
+                    context_window=int(fallback.get("context_window") or profile.context_window),
+                    max_output_tokens=int(
+                        fallback.get("max_output_tokens") or profile.model_max_output_tokens
+                    ),
+                    mode=payload.response_mode,
+                    length=payload.response_length,
+                )
                 candidates.append(
                     (
                         model_router.provider(str(fallback["provider"])),
                         str(fallback["remote_id"]),
                         str(fallback["id"]),
                         str(fallback["provider"]),
+                        fallback_profile,
                     )
                 )
 
-            for index, (candidate, remote, candidate_id, candidate_provider) in enumerate(candidates):
+            for index, (
+                candidate,
+                remote,
+                candidate_id,
+                candidate_provider,
+                candidate_profile,
+            ) in enumerate(candidates):
                 used_provider = candidate
                 used_model = candidate_id
                 used_remote_model = remote
                 used_provider_name = getattr(candidate, "name", candidate_provider)
                 chunk_index = 0
+                finish_holder: list[str] = []
                 try:
-                    async with aclosing(
-                        candidate.stream_response(plan.turns, remote, system)  # type: ignore[attr-defined]
-                    ) as stream:
-                        async for delta in stream:
+                    stream_factory = getattr(candidate, "stream_chat", None)
+                    if stream_factory is not None:
+                        stream = stream_factory(
+                            plan.turns,
+                            remote,
+                            system,
+                            profile=candidate_profile,
+                            on_finish=finish_holder.append,
+                        )
+                    else:  # pragma: no cover - compatibility with older provider doubles
+                        stream = candidate.stream_response(plan.turns, remote, system)  # type: ignore[attr-defined]
+                    async with aclosing(stream) as stream_it:
+                        async for delta in stream_it:
                             if cancel.is_set():
                                 stopped = True
                                 break
@@ -260,6 +417,7 @@ async def chat_stream(
                             emitted = True
                             parts.append(delta)
                             yield sse("delta", {"text": delta})
+                    finish_reason = finish_holder[-1] if finish_holder else "not_reported"
                     break
                 except ProviderError as exc:
                     if (
@@ -291,7 +449,12 @@ async def chat_stream(
                 conversation_id = payload.conversation_id
                 if user and full.strip() and persistence_available():
                     conversation_id = await _persist(
-                        user, payload, last_user, full, used_model, storage
+                        user,
+                        payload,
+                        last_user,
+                        f"{full}\n\n[Incomplete response: generation cancelled by the user.]",
+                        used_model,
+                        storage,
                     )
                 final_status = "cancelled"
                 yield sse(
@@ -305,6 +468,10 @@ async def chat_stream(
                         "provider_model": used_remote_model,
                         "identity": used_model,
                         "cancellation_status": "client_requested",
+                        "completion_status": "cancelled",
+                        "finish_reason": None,
+                        "incomplete": False,
+                        "output_truncated": False,
                         "retry_status": retry_status,
                         "duration_ms": int((time.perf_counter() - started_at) * 1000),
                     },
@@ -313,10 +480,47 @@ async def chat_stream(
             if not full.strip():
                 raise ProviderError("empty_response", "The model returned an empty answer.", 502)
 
+            output_truncated = finish_reason == "length"
+            incomplete = output_truncated or finish_reason not in {
+                "stop",
+                "not_reported",
+                "unknown",
+            }
+            if output_truncated:
+                completion_status = "completed_with_length"
+                yield sse(
+                    "warning",
+                    {
+                        "message": (
+                            "The response reached the selected output limit and is incomplete. "
+                            "Choose the Detailed response length or ask for the remaining part."
+                        )
+                    },
+                )
+            elif incomplete:
+                completion_status = "incomplete"
+                yield sse(
+                    "warning",
+                    {
+                        "message": (
+                            f"The provider ended generation early ({finish_reason}). "
+                            "The partial response is labelled incomplete."
+                        )
+                    },
+                )
+            else:
+                completion_status = "completed"
+
+            saved_full = full
+            if output_truncated:
+                saved_full = f"{full}\n\n[Incomplete response: stopped at the model output limit.]"
+            elif incomplete:
+                saved_full = f"{full}\n\n[Incomplete response: provider finish reason {finish_reason}.]"
+
             conversation_id = payload.conversation_id
             if user and persistence_available():
                 conversation_id = await _persist(
-                    user, payload, last_user, full, used_model, storage
+                    user, payload, last_user, saved_full, used_model, storage
                 )
                 if conversation_id is None:
                     yield sse(
@@ -344,6 +548,12 @@ async def chat_stream(
                     "resolution_source": diagnostics.resolution_source,
                     "retry_status": retry_status,
                     "cancellation_status": "none",
+                    "completion_status": completion_status,
+                    "finish_reason": finish_reason,
+                    "incomplete": incomplete,
+                    "output_truncated": output_truncated,
+                    "response_mode": profile.response_mode,
+                    "response_length": profile.response_length,
                     "duration_ms": int((time.perf_counter() - started_at) * 1000),
                 },
             )

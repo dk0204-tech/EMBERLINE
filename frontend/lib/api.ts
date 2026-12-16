@@ -22,16 +22,21 @@ import type {
 import type {
   ApiErrorBody,
   ChatMessage,
+  ContextMetadata,
   ConversationSummary,
+  DocumentCoverage,
   DocumentIngestResult,
   DocumentSearchResult,
   DocumentSummary,
+  GenerationMetadata,
   RemoteConversationDetail,
   GeneratedImage,
   ModelsResponse,
   OcrResult,
   ProviderStatus,
   PublicConfig,
+  ResponseLength,
+  ResponseMode,
   SourceRef,
 } from './types';
 
@@ -301,7 +306,11 @@ export interface StreamHandlers {
     output_modality?: string;
     resolution_source?: string;
     plan?: string[];
-    context?: { truncated: boolean; dropped: number; estimated_tokens: number };
+    context?: ContextMetadata;
+    generation?: GenerationMetadata;
+    document_coverage?: DocumentCoverage;
+    response_mode?: string;
+    response_length?: string;
   }) => void;
   onDelta: (text: string) => void;
   onDone: (data: {
@@ -315,6 +324,12 @@ export interface StreamHandlers {
     duration_ms?: number;
     retry_status?: string;
     cancellation_status?: string;
+    completion_status?: string;
+    finish_reason?: string | null;
+    incomplete?: boolean;
+    output_truncated?: boolean;
+    response_mode?: string;
+    response_length?: string;
   }) => void;
   onError: (error: ApiError) => void;
   onWarning?: (message: string) => void;
@@ -330,6 +345,8 @@ interface StreamOptions {
   token?: string | null;
   documentIds?: string[];
   allowFallback?: boolean;
+  responseMode?: ResponseMode;
+  responseLength?: ResponseLength;
   signal?: AbortSignal;
 }
 
@@ -376,6 +393,8 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
         request_id: options.requestId,
         document_ids: options.documentIds ?? [],
         allow_fallback: options.allowFallback ?? false,
+        response_mode: options.responseMode ?? 'balanced',
+        response_length: options.responseLength ?? 'standard',
       }),
       signal: options.signal,
     });

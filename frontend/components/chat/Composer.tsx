@@ -5,14 +5,30 @@ import { ArrowUp, ChevronDown, FileText, ImagePlus, Mic, Paperclip, Square, X } 
 import GlassSurface from '@/components/ai/GlassSurface';
 import { AudioRecorder } from '@/components/audio/AudioRecorder';
 import { prepareImage } from '@/lib/image';
-import { modelOptionLabel, modelSummary } from '@/lib/models';
+import { formatContext, modelOptionLabel, modelSummary } from '@/lib/models';
 import { displayModelName } from '@/lib/model-identity';
 import {
+  LENGTH_LABELS,
+  MODE_LABELS,
+  estimateContextUsage,
+  estimateTextTokens,
+  generationControlsFor,
+} from '@/lib/context-budget';
+import {
   LOCAL_MODEL_ATTACHMENT_NOTICE,
+  LOCAL_MODEL_LIMITS,
+  LOCAL_MODEL_LIMITS_NOTICE,
   describeLocalState,
 } from '@/lib/local-inference/model-config';
 import type { LocalState } from '@/lib/local-inference/types';
-import type { DocumentSummary, ImageAttachment, ModelInfo } from '@/lib/types';
+import type {
+  ChatMessage,
+  DocumentSummary,
+  ImageAttachment,
+  ModelInfo,
+  ResponseLength,
+  ResponseMode,
+} from '@/lib/types';
 
 const MAX_CHARS = 8000;
 
@@ -32,6 +48,11 @@ export function Composer({
   localMode,
   localState,
   voice,
+  responseMode,
+  responseLength,
+  onResponseModeChange,
+  onResponseLengthChange,
+  history,
 }: {
   onSend: (text: string, images?: ImageAttachment[]) => void;
   onStop: () => void;
@@ -47,6 +68,11 @@ export function Composer({
   onRemoveDocument: (id: string) => void;
   localMode?: boolean;
   localState?: LocalState | null;
+  responseMode: ResponseMode;
+  responseLength: ResponseLength;
+  onResponseModeChange: (mode: ResponseMode) => void;
+  onResponseLengthChange: (length: ResponseLength) => void;
+  history?: Pick<ChatMessage, 'role' | 'content' | 'images'>[];
   voice?: {
     enabled: boolean;
     modelLabel: string | null;
@@ -66,6 +92,36 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const selectedModel = models.find((item) => item.id === model) ?? null;
   const visionModel = models.find((item) => item.vision) ?? null;
+  const controls = generationControlsFor(selectedModel);
+  const activeMode = controls.supportedModes.includes(responseMode)
+    ? responseMode
+    : controls.defaultMode;
+  const activeLength = controls.supportedLengths.includes(responseLength)
+    ? responseLength
+    : controls.defaultLength;
+  const contextUsage = estimateContextUsage({
+    messages: history ?? [],
+    draft: value,
+    model: selectedModel,
+    responseLength: activeLength,
+  });
+  const latestContent = [...(history ?? []), { content: value }]
+    .reverse()
+    .find((item) => (item.content ?? '').trim())?.content ?? '';
+  const localCurrentTooLarge = Boolean(
+    localMode && latestContent.trim().length > LOCAL_MODEL_LIMITS.maxContextCharacters,
+  );
+  const localTokenTooLarge = Boolean(
+    localMode &&
+      estimateTextTokens(latestContent.trim()) + LOCAL_MODEL_LIMITS.maxNewTokens + 512 >
+        LOCAL_MODEL_LIMITS.contextWindow,
+  );
+  const localBudgetExceeded = Boolean(
+    localMode &&
+      !localCurrentTooLarge &&
+      !localTokenTooLarge &&
+      contextUsage.localCharacterCount > contextUsage.localCharacterLimit,
+  );
 
   useEffect(() => {
     if (!draft) return;
@@ -79,6 +135,7 @@ export function Composer({
   const submit = () => {
     if (streaming || disabled) return;
     if (!value.trim() && images.length === 0) return;
+    if (localMode && (localCurrentTooLarge || localTokenTooLarge)) return;
     if (localMode && images.length > 0) {
       setImageError(LOCAL_MODEL_ATTACHMENT_NOTICE);
       return;
@@ -237,6 +294,50 @@ export function Composer({
               }}
             />
 
+            <div className="flex flex-wrap items-center gap-2 px-3 pb-1 text-[0.65rem] text-[var(--muted)]">
+              {selectedModel && !localMode && controls.supportedModes.length > 1 ? (
+                <label className="inline-flex items-center gap-1">
+                  <span>Mode</span>
+                  <select
+                    className="model-select !py-0.5 !text-[0.65rem]"
+                    value={activeMode}
+                    onChange={(event) => onResponseModeChange(event.target.value as ResponseMode)}
+                    aria-label="Response mode"
+                    disabled={streaming}
+                  >
+                    {controls.supportedModes.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {MODE_LABELS[mode]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {selectedModel && !localMode && controls.supportedLengths.length > 1 ? (
+                <label className="inline-flex items-center gap-1">
+                  <span>Length</span>
+                  <select
+                    className="model-select !py-0.5 !text-[0.65rem]"
+                    value={activeLength}
+                    onChange={(event) =>
+                      onResponseLengthChange(event.target.value as ResponseLength)
+                    }
+                    aria-label="Response length"
+                    disabled={streaming}
+                  >
+                    {controls.supportedLengths.map((length) => (
+                      <option key={length} value={length}>
+                        {LENGTH_LABELS[length]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {localMode ? (
+                <span className="font-medium">Lightweight local model · fixed limits</span>
+              ) : null}
+            </div>
+
             <div className="composer-tools">
               <input
                 ref={fileRef}
@@ -350,7 +451,12 @@ export function Composer({
                   type="button"
                   className="send-btn"
                   onClick={submit}
-                  disabled={disabled || (!value.trim() && images.length === 0)}
+                  disabled={
+                    disabled ||
+                    localCurrentTooLarge ||
+                    localTokenTooLarge ||
+                    (!value.trim() && images.length === 0)
+                  }
                   aria-label="Send message"
                 >
                   <ArrowUp size={16} />
@@ -393,6 +499,43 @@ export function Composer({
             here for review and is never sent to a text-only model as audio.
           </p>
         </div>
+      ) : null}
+      {selectedModel ? (
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center text-[0.63rem] leading-relaxed text-[var(--faint)]">
+          <span>
+            Context estimate: ~{contextUsage.estimatedInputTokens.toLocaleString()} input /{' '}
+            {contextUsage.contextWindow.toLocaleString()} tokens · available response budget{' '}
+            {contextUsage.responseBudgetTokens.toLocaleString()} tokens · room left ~
+            {contextUsage.inputRoomTokens.toLocaleString()}
+          </span>
+          <span>
+            {displayModelName(selectedModel.id)} · {selectedModel.provider} ·{' '}
+            {selectedModel.underlying_model || selectedModel.remote_id || selectedModel.provider} ·{' '}
+            {formatContext(selectedModel.context_window) ?? 'context unknown'} · max output{' '}
+            {selectedModel.max_output_tokens.toLocaleString()}
+          </span>
+        </div>
+      ) : null}
+      {localMode ? (
+        <p className="composer-hint mx-auto mt-1 max-w-3xl text-center" role="note">
+          {LOCAL_MODEL_LIMITS_NOTICE}
+        </p>
+      ) : null}
+      {localCurrentTooLarge || localTokenTooLarge ? (
+        <p className="composer-hint mx-auto mt-1 max-w-3xl text-center !text-[#f0b4a6]" role="alert">
+          This input is too large for dk_delta. The lightweight local model supports up to{' '}
+          {LOCAL_MODEL_LIMITS.maxContextCharacters.toLocaleString()} input characters, about{' '}
+          {Math.round(LOCAL_MODEL_LIMITS.contextWindow / 1024)}K context and{' '}
+          {LOCAL_MODEL_LIMITS.maxNewTokens} output tokens. It was not truncated and is not sent.
+          Shorten it or select a hosted model such as dk_beta. Large material can be used in the
+          Document workspace with a hosted model.
+        </p>
+      ) : localBudgetExceeded ? (
+        <p className="composer-hint mx-auto mt-1 max-w-3xl text-center !text-[#f0b4a6]" role="alert">
+          The conversation exceeds dk_delta&apos;s {LOCAL_MODEL_LIMITS.maxContextCharacters.toLocaleString()}-character
+          input budget. Earlier complete messages may be omitted with a warning. The current message
+          is not truncated.
+        </p>
       ) : null}
       <div className="flex items-center justify-center gap-3">
         <p className="composer-hint">

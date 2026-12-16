@@ -51,8 +51,18 @@ export function ChatMessage({
         <div className="msg-head">
           <span>{isUser ? 'You' : 'Emberline'}</span>
           {message.provider === 'browser-local' ? (
-            <span className="local-chip" title="This answer was generated in your browser">
-              Local
+            <span className="local-chip" title="Lightweight local model running in this browser">
+              Local lightweight
+            </span>
+          ) : null}
+          {message.incomplete ||
+          message.completionStatus === 'completed_with_length' ||
+          message.completionStatus === 'cancelled' ? (
+            <span
+              className="rounded-full border border-[rgba(232,128,106,0.45)] px-2 py-0.5 text-[0.6rem] text-[#f0b4a6]"
+              title={message.finishReason ? `Provider finish reason: ${message.finishReason}` : undefined}
+            >
+              {message.completionStatus === 'cancelled' ? 'Stopped' : 'Incomplete'}
             </span>
           ) : null}
           {message.model ? (
@@ -170,6 +180,19 @@ export function ChatMessage({
             {isStreaming ? <span className="cursor-blink inline-block" aria-hidden="true" /> : null}
           </div>
         )}
+
+        {(message.incomplete || message.completionStatus === 'cancelled') && !isStreaming ? (
+          <div
+            className="mt-2 rounded-md border border-[rgba(232,128,106,0.35)] px-3 py-2 text-[0.7rem] text-[#f0b4a6]"
+            role="status"
+          >
+            {message.completionStatus === 'cancelled'
+              ? 'Generation was stopped by you. The partial answer may be incomplete.'
+              : message.completionStatus === 'completed_with_length' || message.finishReason === 'length'
+                ? 'This answer stopped at the model output limit and is incomplete. Choose Detailed length or ask for the remaining part.'
+                : `This answer ended early and is incomplete${message.finishReason ? ` (${message.finishReason})` : ''}.`}
+          </div>
+        ) : null}
 
         {message.sources?.length && !isStreaming ? (
           <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Document sources">

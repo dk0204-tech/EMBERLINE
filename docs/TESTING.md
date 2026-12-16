@@ -175,3 +175,25 @@ Never put this command in CI, startup, discovery or a frontend route.
 ## CI
 
 `.github/workflows/ci.yml` runs both test suites, lint, typecheck, production build, dependency audits, a Docker build, a container health check and `tesseract --version` inside the image. It also runs two PostgreSQL 16 service jobs: `postgres-jsonb` (existing JSONB/RLS tests) and `postgres-audio` (migration 003, RLS, ownership and cascade tests in `tests/test_postgres_audio.py`). CI does not receive provider keys and cannot prove live inference.
+
+## Chat model evaluation harness (Phase 10.4)
+
+The versioned dataset is `backend/evaluations/chat_models_v1.jsonl`. It covers factual questions, multi-step reasoning, long-context extraction, long-document summarization, code understanding, instruction following, data interpretation, technical explanation, multilingual input and insufficient-information honesty.
+
+```bash
+cd backend
+python scripts/evaluate_chat_models.py --mode offline   # payload/context/routing checks, no network
+python scripts/evaluate_chat_models.py --mode mocked    # MockTransport provider parsing checks, no network
+```
+
+Offline and mocked modes never measure or claim model answer accuracy. Live mode is manual only, never runs in CI and requires explicit confirmation because provider calls may incur charges:
+
+```bash
+cd backend
+python scripts/evaluate_chat_models.py --mode live --confirm-live \
+  --models dk_alpha,dk_beta,dk_gamma \
+  --cases factual-001,long-context-001 \
+  --report evaluations/reports/live.json
+```
+
+Live mode uses only providers with keys configured in that process, skips browser-local `dk_delta` because it cannot execute in the server CLI, records model/version/request metadata and response checks, and does not store API secrets or input prompts. Verification methods are deterministic heuristics; review outputs manually before making any quality claim.

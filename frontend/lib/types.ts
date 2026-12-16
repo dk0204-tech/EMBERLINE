@@ -1,5 +1,8 @@
 export type Role = 'user' | 'assistant';
 
+export type ResponseMode = 'fast' | 'balanced' | 'deep';
+export type ResponseLength = 'concise' | 'standard' | 'detailed';
+
 export interface ImageAttachment {
   mime: string;
   data: string;
@@ -26,6 +29,9 @@ export interface ChatMessage {
   sources?: SourceRef[];
   createdAt: number;
   error?: string;
+  incomplete?: boolean;
+  completionStatus?: string;
+  finishReason?: string | null;
 }
 
 export interface ConversationSummary {
@@ -59,6 +65,57 @@ export interface RemoteMessage {
 
 export interface RemoteConversationDetail extends ConversationSummary {
   messages: RemoteMessage[];
+}
+
+export interface GenerationMetadata {
+  supported_modes: string[];
+  supported_lengths: string[];
+  default_mode: string;
+  default_length: string;
+  length_output_tokens: Record<string, number>;
+  reasoning_supported: boolean;
+  reasoning_control?: string | null;
+  reasoning_format?: string | null;
+  context_window?: number;
+  model_max_output_tokens?: number;
+  max_profile_output_tokens?: number;
+  temperature_supported?: boolean;
+  top_p_supported?: boolean;
+  local?: boolean;
+  limitations?: string[];
+}
+
+export interface ContextMetadata {
+  truncated: boolean;
+  dropped: number;
+  estimated_tokens: number;
+  original_estimated_input_tokens?: number;
+  final_estimated_input_tokens?: number;
+  system_instruction_tokens?: number;
+  custom_instruction_tokens?: number;
+  document_context_tokens?: number;
+  output_reservation_tokens?: number;
+  context_window?: number;
+  available_input_budget?: number;
+  safety_margin_tokens?: number;
+  dropped_historical_messages?: number;
+  truncated_message_count?: number;
+  current_user_input_modified?: boolean;
+  omission_reason?: string | null;
+  notice?: string | null;
+  estimator?: string;
+}
+
+export interface DocumentCoverage {
+  method?: string;
+  complete?: boolean;
+  indexed_sections?: number;
+  processed_sections?: number;
+  retrieved_passages?: number;
+  documents?: number;
+  batches?: number;
+  summary_blocks?: number;
+  notice?: string | null;
 }
 
 export interface ModelInfo {
@@ -100,6 +157,7 @@ export interface ModelInfo {
   input_modalities?: string[];
   output_modalities?: string[];
   text?: boolean;
+  generation?: GenerationMetadata;
 }
 
 export interface ModelsResponse {

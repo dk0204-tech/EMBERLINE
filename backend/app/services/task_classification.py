@@ -52,6 +52,8 @@ class TaskType(Enum):
     TRANSLATION = "translation"
     DOCUMENT_QUESTION_ANSWERING = "document-question-answering"
     DOCUMENT_SUMMARISATION = "document-summarisation"
+    DATA_ANALYSIS = "data-analysis"
+    LONG_FORM_WRITING = "long-form-writing"
 
     # Modal
     IMAGE_UNDERSTANDING = "image-understanding"
@@ -100,9 +102,11 @@ _REASONING_KEYWORDS = {
 
 _KNOWLEDGE_KEYWORDS = {
     TaskType.SUMMARISATION: {"summarize", "summary", "tl;dr", "condense"},
-    TaskType.LONG_DOCUMENT_ANALYSIS: {"analyze this document", "long text", "full article"},
+    TaskType.LONG_DOCUMENT_ANALYSIS: {"analyze this document", "long text", "full article", "entire document", "all sections"},
     TaskType.INFORMATION_EXTRACTION: {"extract", "find", "pull out", "key points"},
     TaskType.RESEARCH_ASSISTANCE: {"research", "references", "citations", "sources"},
+    TaskType.DATA_ANALYSIS: {"dataset", "csv", "spreadsheet", "analyze data", "data analysis", "statistics"},
+    TaskType.LONG_FORM_WRITING: {"long-form", "article", "essay", "report", "whitepaper"},
 }
 
 _MODAL_KEYWORDS = {
@@ -203,8 +207,17 @@ def classify_task(
     if any(word in lowered for word in lowered_words):
         if TaskType.TRANSLATION not in types:
             types.append(TaskType.TRANSLATION)
+    if any(term in lowered for term in ("dataset", "csv", "spreadsheet", "data analysis", "analyze data")):
+        if TaskType.DATA_ANALYSIS not in types:
+            types.append(TaskType.DATA_ANALYSIS)
+    if any(term in lowered for term in ("long-form", "write an article", "write an essay", "blog post")):
+        if TaskType.LONG_FORM_WRITING not in types:
+            types.append(TaskType.LONG_FORM_WRITING)
     if has_documents:
-        summary_terms = {"summarize", "summary", "tl;dr", "condense", "key points"}
+        summary_terms = {
+            "summarize", "summary", "tl;dr", "condense", "key points",
+            "comprehensive", "entire document", "all sections", "whole document",
+        }
         if any(term in lowered for term in summary_terms):
             types.append(TaskType.DOCUMENT_SUMMARISATION)
         types.append(TaskType.DOCUMENT_QUESTION_ANSWERING)
@@ -260,6 +273,8 @@ def task_description(task_type: TaskType) -> str:
         TaskType.TRANSLATION: "Translate text between languages",
         TaskType.DOCUMENT_QUESTION_ANSWERING: "Answer questions using document context",
         TaskType.DOCUMENT_SUMMARISATION: "Summarize uploaded documents",
+        TaskType.DATA_ANALYSIS: "Interpret tables, datasets and structured data",
+        TaskType.LONG_FORM_WRITING: "Write long-form structured content with a larger output budget",
 
         TaskType.IMAGE_UNDERSTANDING: "Describe or analyze images",
         TaskType.IMAGE_GENERATION: "Generate or create images",

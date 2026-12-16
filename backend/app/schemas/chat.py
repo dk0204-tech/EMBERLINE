@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 from app.providers.base import ChatTurn
@@ -13,6 +15,8 @@ class ChatRequest(BaseModel):
     request_id: str | None = Field(default=None, max_length=80)
     document_ids: list[str] = Field(default_factory=list, max_length=20)
     allow_fallback: bool = False
+    response_mode: Literal["fast", "balanced", "deep"] = "balanced"
+    response_length: Literal["concise", "standard", "detailed"] = "standard"
 
     @field_validator("messages")
     @classmethod

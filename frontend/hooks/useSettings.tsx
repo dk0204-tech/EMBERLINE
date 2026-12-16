@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from 'react';
 import type { BallPreset } from '@/components/ai/CrystalizedBall';
 import { SETTINGS_KEY } from '@/lib/guest-store';
+import type { ResponseLength, ResponseMode } from '@/lib/types';
 
 export type QualityChoice = 'auto' | 'high' | 'balanced' | 'low';
 export type ThemeMode = 'dark' | 'light';
@@ -47,6 +48,9 @@ export interface AppSettings {
   audioDefaultVoice: string;
   audioExecutionPreference: AudioExecutionPreference;
   audioCostPreference: AudioCostPreference;
+  /** Phase 10.4 generation controls. Manual selection always wins. */
+  responseMode: ResponseMode;
+  responseLength: ResponseLength;
 }
 
 const DEFAULTS: AppSettings = {
@@ -68,6 +72,8 @@ const DEFAULTS: AppSettings = {
   audioDefaultVoice: '',
   audioExecutionPreference: 'balanced',
   audioCostPreference: 'balanced',
+  responseMode: 'balanced',
+  responseLength: 'standard',
 };
 
 interface SettingsContextValue {

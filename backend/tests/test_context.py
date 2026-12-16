@@ -29,10 +29,15 @@ def test_long_conversation_is_trimmed_and_explains_loss() -> None:
     assert plan.turns[-1].content.startswith("turn 399")
 
 
-def test_newest_turn_is_clipped_when_huge() -> None:
-    plan = build_context([ChatTurn(role="user", content="y" * 90_000)], 8_000, 2_000)
-    assert len(plan.turns) == 1
-    assert "middle of message omitted" in plan.turns[0].content
+def test_newest_turn_is_rejected_when_huge() -> None:
+    import pytest
+
+    from app.core.errors import AppError
+
+    with pytest.raises(AppError) as error:
+        build_context([ChatTurn(role="user", content="y" * 90_000)], 8_000, 2_000)
+    assert error.value.code == "input_too_large"
+    assert "current message" in error.value.message
 
 
 def test_token_estimate_is_conservative_but_finite() -> None:

@@ -3,8 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, streamChat } from '@/lib/api';
 import { newId } from '@/lib/guest-store';
+import { estimateTextTokens } from '@/lib/context-budget';
 import {
+  LOCAL_MODEL_LIMITS,
   LOCAL_MODEL_PROVIDER,
+  LocalContextLimitError,
   buildLocalMessages,
   deviceLabel,
   isLocalModelId,
@@ -12,13 +15,22 @@ import {
 import { specForModelId } from '@/lib/local-inference/inventory';
 import { streamLocalChat } from '@/lib/local-inference/local-model-client';
 import { LOCAL_IDLE_STATE, type LocalState } from '@/lib/local-inference/types';
-import type { ChatMessage, ImageAttachment, SourceRef } from '@/lib/types';
+import type {
+  ChatMessage,
+  ContextMetadata,
+  ImageAttachment,
+  ResponseLength,
+  ResponseMode,
+  SourceRef,
+} from '@/lib/types';
 
 interface UseChatOptions {
   model: string | null;
   conversationId: string | null;
   token: string | null;
   allowFallback?: boolean;
+  responseMode?: ResponseMode;
+  responseLength?: ResponseLength;
   onExchange?: (
     messages: ChatMessage[],
     conversationId: string | null,
@@ -26,11 +38,20 @@ interface UseChatOptions {
   ) => void;
 }
 
-export function useChat({ model, conversationId, token, allowFallback, onExchange }: UseChatOptions) {
+export function useChat({
+  model,
+  conversationId,
+  token,
+  allowFallback,
+  responseMode = 'balanced',
+  responseLength = 'standard',
+  onExchange,
+}: UseChatOptions) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
+  const [contextInfo, setContextInfo] = useState<ContextMetadata | null>(null);
   const [localState, setLocalState] = useState<LocalState>(LOCAL_IDLE_STATE);
   const abortRef = useRef<AbortController | null>(null);
   const requestRef = useRef<string | null>(null);
@@ -48,6 +69,15 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  const appendWarning = useCallback((message: string) => {
+    if (!message) return;
+    setWarning((current) => {
+      if (!current) return message;
+      if (current.includes(message)) return current;
+      return `${current} ${message}`;
+    });
+  }, []);
+
   const reset = useCallback(() => {
     runRef.current += 1;
     abortRef.current?.abort();
@@ -55,6 +85,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
     setStreaming(false);
     setError(null);
     setWarning(null);
+    setContextInfo(null);
     documentIdsRef.current = [];
   }, []);
 
@@ -65,6 +96,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
     setStreaming(false);
     setError(null);
     setWarning(null);
+    setContextInfo(null);
     documentIdsRef.current = [];
   }, []);
 
@@ -88,10 +120,14 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
       setStreaming(true);
       setError(null);
       setWarning(null);
+      setContextInfo(null);
       let finalText = '';
       let finalModel: string | undefined;
       let finalProvider: string | undefined;
       let finalSources: SourceRef[] | undefined;
+      let finalIncomplete = false;
+      let finalCompletionStatus: string | undefined;
+      let finalFinishReason: string | null | undefined;
       let done = false;
       let newConversationId: string | null = null;
 
@@ -113,10 +149,13 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
           return;
         }
         if (documentIds.length > 0) {
-          setWarning('The local model is text-only. Document text was not sent to it.');
+          setWarning(
+            'dk_delta is a lightweight local model without document retrieval. Document text was not sent to it.',
+          );
         }
         if (history.some((item) => item.images?.length)) {
-          const message = 'The local model is text-only. Remove images or choose a hosted vision model.';
+          const message =
+            'The local model is text-only. Remove images or choose a hosted vision model.';
           setError(message);
           setMessages((current) =>
             current.map((item) =>
@@ -126,8 +165,51 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
           setStreaming(false);
           return;
         }
+        let localMessages;
+        try {
+          localMessages = buildLocalMessages(history);
+        } catch (cause) {
+          const message =
+            cause instanceof LocalContextLimitError
+              ? cause.message
+              : 'The local model input could not be prepared.';
+          setError(message);
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === assistantId ? { ...item, error: message } : item,
+            ),
+          );
+          setStreaming(false);
+          return;
+        }
+        const latestLocal = [...history].reverse().find((item) => item.content.trim());
+        if (
+          latestLocal &&
+          estimateTextTokens(latestLocal.content.trim()) +
+            LOCAL_MODEL_LIMITS.maxNewTokens +
+            512 >
+            LOCAL_MODEL_LIMITS.contextWindow
+        ) {
+          const message =
+            'This message is too large for dk_delta\'s lightweight 4K context and 256 output tokens. It was not truncated and is not sent. Shorten it or choose a hosted model such as dk_beta.';
+          setError(message);
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === assistantId ? { ...item, error: message } : item,
+            ),
+          );
+          setStreaming(false);
+          return;
+        }
+        const nonEmptyHistory = history.filter((item) => item.content.trim()).length;
+        const includedTurns = localMessages.filter((item) => item.role !== 'system').length;
+        if (includedTurns < nonEmptyHistory) {
+          appendWarning(
+            `Earlier messages were omitted to fit dk_delta's limits (${LOCAL_MODEL_LIMITS.maxContextMessages} messages and ${LOCAL_MODEL_LIMITS.maxContextCharacters.toLocaleString()} characters). The current message was not changed.`,
+          );
+        }
         const result = await streamLocalChat({
-          messages: buildLocalMessages(history),
+          messages: localMessages,
           model: localSpec,
           maxNewTokens: localSpec.maxNewTokens,
           signal: controller.signal,
@@ -191,12 +273,15 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
             token,
             documentIds,
             allowFallback,
+            responseMode,
+            responseLength,
             signal: controller.signal,
           },
           {
             onMeta: (meta) => {
               finalModel = meta.model;
               finalProvider = meta.provider;
+              if (meta.context) setContextInfo(meta.context);
               if (runRef.current === runId) {
                 setMessages((current) =>
                   current.map((message) =>
@@ -213,8 +298,9 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
                 );
               }
               if (meta.context?.truncated && runRef.current === runId) {
-                setWarning(
-                  `Earlier messages were omitted to fit the model context (${meta.context.dropped} turns).`,
+                appendWarning(
+                  meta.context.notice ||
+                    `Earlier messages were omitted to fit the model context (${meta.context.dropped} messages). The current message was not changed.`,
                 );
               }
               if (meta.provider && runRef.current === runId) {
@@ -267,11 +353,14 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
               }
             },
             onWarning: (message) => {
-              if (runRef.current === runId) setWarning(message);
+              if (runRef.current === runId) appendWarning(message);
             },
             onDone: (data) => {
               done = true;
               finalText = data.text || finalText;
+              finalIncomplete = Boolean(data.incomplete);
+              finalCompletionStatus = data.completion_status;
+              finalFinishReason = data.finish_reason ?? null;
               newConversationId = data.conversation_id ?? null;
               if (runRef.current !== runId) return;
               setMessages((current) =>
@@ -285,6 +374,9 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
                         providerModel: data.provider_model || message.providerModel,
                         durationMs: data.duration_ms,
                         sources: finalSources,
+                        incomplete: finalIncomplete,
+                        completionStatus: finalCompletionStatus,
+                        finishReason: finalFinishReason,
                         createdAt: Date.now(),
                       }
                     : message,
@@ -320,6 +412,9 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
             model: finalModel,
             provider: finalProvider,
             sources: finalSources,
+            incomplete: finalIncomplete,
+            completionStatus: finalCompletionStatus,
+            finishReason: finalFinishReason,
             createdAt: Date.now(),
           },
         ];
@@ -329,10 +424,10 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
         });
       }
     },
-    [allowFallback, conversationId, model, token],
+    [allowFallback, appendWarning, conversationId, model, responseLength, responseMode, token],
   );
 
-        const send = useCallback(
+  const send = useCallback(
     (
       content: string,
       images?: ImageAttachment[],
@@ -399,6 +494,26 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
     requestRef.current = null;
     runRef.current += 1;
     setStreaming(false);
+    setMessages((current) => {
+      let lastAssistant = -1;
+      for (let index = current.length - 1; index >= 0; index -= 1) {
+        if (current[index].role === 'assistant') {
+          lastAssistant = index;
+          break;
+        }
+      }
+      if (lastAssistant === -1) return current;
+      return current.map((message, index) =>
+        index === lastAssistant
+          ? {
+              ...message,
+              completionStatus: 'cancelled',
+              incomplete: true,
+              finishReason: 'cancelled',
+            }
+          : message,
+      );
+    });
     if (localRunRef.current) {
       setLocalState((current) =>
         current.status === 'generating' ? { ...current, status: 'ready', progress: 1 } : current,
@@ -411,6 +526,7 @@ export function useChat({ model, conversationId, token, allowFallback, onExchang
     streaming,
     error,
     warning,
+    contextInfo,
     local: localState,
     localDeviceLabel: deviceLabel(localState.device),
     send,

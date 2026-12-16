@@ -178,3 +178,20 @@ curl -N http://127.0.0.1:8000/api/v1/chat/stream \
 ```
 
 Check that `event: meta` shows the expected provider and model, text streams, and `event: done` ends the response. Then select each configured model in the UI and repeat.
+
+## Generation profiles and reasoning controls (Phase 10.4)
+
+Generation parameters are resolved in `app/services/generation_profiles.py`; provider adapters no longer hard-code one payload for every model. The profile uses curated limits only when the configured underlying model id matches the documented model. A custom configured model id fails closed to conservative 32k context / 4k output limits and no reasoning controls.
+
+| Identity | Provider / model | Context | Model output limit | Profile controls |
+| --- | --- | --- | --- | --- |
+| `dk_alpha` | Gemini `gemini-3.8-flash` | 1,048,576 | 65,536 | Fast/Balanced/Deep -> `thinkingLevel` LOW/MEDIUM/HIGH; no temperature or topP (ignored by this model generation) |
+| `dk_beta` | Groq `openai/gpt-oss-120b` | 131,072 | 65,536 | Fast/Balanced/Deep -> `reasoning_effort` low/medium/high; `reasoning_format: hidden` |
+| `dk_gamma` | Groq `qwen/qwen3.8-27b` | 131,072 | 16,384 | Fast/Balanced/Deep -> `reasoning_effort` none/medium/high; `reasoning_format: hidden` |
+| `dk_delta` | Browser-local Qwen2.5 0.5B | 4,096 | 256 | No cloud reasoning controls; lightweight local only; no silent hosted switch |
+
+Response lengths reserve 1,024 (concise), 4,096 (standard) or 8,192 (detailed) completion tokens, never above a model's audited limit. The reserved output budget, safety margin, system/custom instructions, document context, image estimates and role overhead are deducted from the actual context window before messages are allocated. Oversized current input returns `413 input_too_large`; it is never clipped. For Groq the completion field is `max_completion_tokens` (not deprecated `max_tokens`). Raw reasoning is hidden: Groq sets `reasoning_format: hidden` and Gemini thought parts are filtered.
+
+`GET /api/v1/models` now includes a secret-free `generation` object per entry with supported modes/lengths, per-length output budgets, reasoning capability and context limits. Browser-local `dk_delta` limits and warnings are exposed by the frontend model metadata. Recommended models are heuristic only; manual selection always wins and no provider switch is automatic.
+
+Live verification is still required after deployment: confirm each configured provider accepts the selected payload, reasoning fields and completion field. Automated mocks verify payload construction and parsing only, not live answer quality.

@@ -1,26 +1,81 @@
-"""Token-aware context construction.
+"""Transparent, conservative context construction.
 
-The estimate is deliberately conservative and provider-independent. It is not
-a tokenizer; it prevents unbounded requests and keeps the newest turns.
+The estimator does not call any external token API and does not upload user
+content. It is deliberately conservative for code, JSON, Markdown, URLs,
+tables, numbers, symbols and non-Latin scripts. The latest user message is
+never clipped: if it cannot fit the selected model, the request is rejected
+with a structured ``input_too_large`` error. Older history is dropped only as
+complete messages and always emits a visible warning.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
+from app.core.errors import AppError
 from app.providers.base import ChatTurn
 
 IMAGE_TOKENS = 1_600
-CHARS_PER_TOKEN = 4
-SAFETY_TOKENS = 2_048
+MESSAGE_OVERHEAD_TOKENS = 8
+PROVIDER_PAYLOAD_OVERHEAD_TOKENS = 32
+NOTICE_RESERVE_TOKENS = 96
+ESTIMATOR_NAME = "conservative-unicode-v1"
 
 
 def estimate_tokens(text: str) -> int:
-    return max(1, (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN)
+    """Conservative local estimate. Never uploads content or calls a token API.
+
+    ASCII word runs are estimated at 3 characters/token (rather than the
+    optimistic 4 used previously). Punctuation/symbols are estimated at 0.75
+    tokens each, which is conservative for code, JSON, Markdown, URLs and
+    technical notation. Non-ASCII characters are estimated from UTF-8 bytes
+    divided by two, which is conservative for CJK and mixed-language input.
+    """
+    if not text:
+        return 1
+    tokens = 0.0
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        code = ord(char)
+        if code >= 128:
+            tokens += max(0.75, len(char.encode("utf-8")) / 2.0)
+            index += 1
+        elif char.isalnum():
+            end = index + 1
+            while end < length and text[end].isascii() and text[end].isalnum():
+                end += 1
+            tokens += (end - index) / 3.0
+            index = end
+        elif char.isspace():
+            end = index + 1
+            while end < length and text[end].isspace():
+                end += 1
+            tokens += max(0.25, (end - index) * 0.2)
+            index = end
+        else:
+            # ASCII punctuation and symbols: conservative for JSON, code and URLs.
+            tokens += 0.75
+            index += 1
+    return max(1, math.ceil(tokens))
 
 
 def estimate_turn(turn: ChatTurn) -> int:
-    return estimate_tokens(turn.content) + IMAGE_TOKENS * len(turn.images)
+    return (
+        estimate_tokens(turn.content)
+        + IMAGE_TOKENS * len(turn.images)
+        + MESSAGE_OVERHEAD_TOKENS
+    )
+
+
+def estimate_system_tokens(system: str | None) -> int:
+    return (estimate_tokens(system) + MESSAGE_OVERHEAD_TOKENS) if system else 0
+
+
+def safety_margin_for(context_window: int) -> int:
+    return min(2_048, max(256, context_window // 50))
 
 
 @dataclass
@@ -31,14 +86,7 @@ class ContextPlan:
     estimated_tokens: int = 0
     notice: str | None = None
     metadata: dict[str, object] = field(default_factory=dict)
-
-
-def _clip_message(text: str, max_chars: int) -> str:
-    if len(text) <= max_chars:
-        return text
-    head = max_chars * 3 // 4
-    tail = max_chars - head
-    return f"{text[:head]}\n\n[… middle of message omitted …]\n\n{text[-tail:]}"
+    current_user_input_modified: bool = False
 
 
 def build_context(
@@ -46,51 +94,164 @@ def build_context(
     context_window: int,
     max_output_tokens: int,
     extra_tokens: int = 0,
+    *,
+    system_text: str = "",
+    custom_instructions: str = "",
+    provider_overhead_tokens: int = PROVIDER_PAYLOAD_OVERHEAD_TOKENS,
+    safety_tokens: int | None = None,
 ) -> ContextPlan:
-    """Keep the newest turns inside the model window, without silent loss."""
-    budget = max(2_000, context_window - min(max_output_tokens, context_window // 2) - SAFETY_TOKENS - extra_tokens)
+    """Plan an input that fits the actual model context window.
+
+    The budget accounts for system instructions, custom instructions, document
+    context, provider/role overhead, output reservation and a safety margin.
+    The newest message is preserved whole or the request raises
+    ``input_too_large``. Only older complete messages may be omitted.
+    """
+    context_window = int(context_window)
+    if context_window <= 0:
+        raise AppError(
+            "context_budget_exceeded",
+            "The selected model has no usable context window.",
+            400,
+        )
+    requested_output = max(1, int(max_output_tokens))
+    # A single response can never reserve more than half of the window.
+    reserved_output = min(requested_output, max(1, context_window // 2))
+    safety = (
+        int(safety_tokens)
+        if safety_tokens is not None
+        else safety_margin_for(context_window)
+    )
+    system_tokens = estimate_system_tokens(system_text)
+    custom_tokens = estimate_system_tokens(custom_instructions)
+    document_tokens = max(0, int(extra_tokens))
+    fixed_tokens = (
+        system_tokens
+        + custom_tokens
+        + document_tokens
+        + provider_overhead_tokens
+    )
+    available_input_budget = max(
+        0,
+        context_window
+        - reserved_output
+        - safety
+        - fixed_tokens
+        - NOTICE_RESERVE_TOKENS,
+    )
+
+    original_turn_tokens = sum(estimate_turn(turn) for turn in turns)
+    original_input_tokens = fixed_tokens + original_turn_tokens
+
     if not turns:
-        return ContextPlan(turns=[], metadata={"budget": budget})
+        metadata = {
+            "budget": available_input_budget,
+            "estimated_tokens": fixed_tokens,
+            "dropped": 0,
+            "truncated": False,
+            "original_estimated_input_tokens": fixed_tokens,
+            "final_estimated_input_tokens": fixed_tokens,
+            "system_instruction_tokens": system_tokens,
+            "custom_instruction_tokens": custom_tokens,
+            "document_context_tokens": document_tokens,
+            "output_reservation_tokens": reserved_output,
+            "context_window": context_window,
+            "available_input_budget": available_input_budget,
+            "safety_margin_tokens": safety,
+            "provider_overhead_tokens": provider_overhead_tokens,
+            "dropped_historical_messages": 0,
+            "truncated_message_count": 0,
+            "current_user_input_modified": False,
+            "omission_reason": None,
+            "notice": None,
+            "estimator": ESTIMATOR_NAME,
+        }
+        return ContextPlan(turns=[], metadata=metadata)
 
-    kept: list[ChatTurn] = []
+    latest = turns[-1]
+    latest_cost = estimate_turn(latest)
+    if latest_cost > available_input_budget:
+        raise AppError(
+            "input_too_large",
+            (
+                "Your current message is too large for the selected model's context window "
+                f"(estimated {latest_cost} tokens; {available_input_budget} tokens available "
+                f"after reserving output and instructions out of {context_window}). "
+                "Shorten the message, choose a model with a larger context window, or upload "
+                "the material in the Document workspace for retrieval or staged summarisation."
+            ),
+            413,
+        )
+
+    # Keep newest complete conversation groups. A group starts at a user
+    # message and includes the following assistant message, so older history
+    # is never left as a dangling half-exchange.
+    groups: list[list[ChatTurn]] = []
+    current_group: list[ChatTurn] = []
+    for turn in turns:
+        if turn.role == "user" and current_group:
+            groups.append(current_group)
+            current_group = []
+        current_group.append(turn)
+    if current_group:
+        groups.append(current_group)
+
+    kept_groups: list[list[ChatTurn]] = []
     used = 0
-    for turn in reversed(turns):
-        cost = estimate_turn(turn)
-        if cost > budget:
-            max_chars = max(500, (budget - IMAGE_TOKENS * len(turn.images)) * CHARS_PER_TOKEN)
-            trimmed = turn.model_copy(update={"content": _clip_message(turn.content, max_chars)})
-            kept.insert(0, trimmed)
-            used += estimate_turn(trimmed)
-            break
-        if used + cost > budget:
-            break
-        kept.insert(0, turn)
-        used += cost
-
+    for group_index in range(len(groups) - 1, -1, -1):
+        group = groups[group_index]
+        cost = sum(estimate_turn(turn) for turn in group)
+        if used + cost <= available_input_budget:
+            kept_groups.insert(0, group)
+            used += cost
+            continue
+        if group_index == len(groups) - 1 and group[-1] is latest:
+            # Route requests end at a user message, so this is normally the
+            # whole group. Keep the prechecked latest message whole if an
+            # assistant tail made the final group slightly too large.
+            if len(group) > 1:
+                kept_groups.insert(0, [latest])
+                used += latest_cost
+        break
+    kept = [turn for group in kept_groups for turn in group]
     dropped = len(turns) - len(kept)
-    # Do not drop the opening user request when the newest turns are short.
-    first_user = next((turn for turn in turns if turn.role == "user"), None)
-    if first_user is not None and dropped > 0 and kept and first_user is not kept[0]:
-        first_cost = estimate_turn(first_user)
-        marker_cost = 16
-        if used + first_cost + marker_cost <= budget:
-            kept.insert(0, first_user)
-            kept.insert(1, ChatTurn(role="assistant", content="[Earlier conversation omitted to fit the model context.]"))
-            used += first_cost + marker_cost
-            dropped = len(turns) - len(kept) + 1
-
     notice = None
     if dropped > 0:
         notice = (
-            f"{dropped} earlier message{'s' if dropped != 1 else ''} were left out of this request "
-            "to stay inside the model context window."
+            f"{dropped} earlier message{'s' if dropped != 1 else ''} "
+            f"{'were' if dropped != 1 else 'was'} left out of this request "
+            "to stay inside the model context window. The current message was not changed."
         )
-
+    notice_tokens = estimate_tokens(notice) if notice else 0
+    final_input_tokens = fixed_tokens + used + notice_tokens
+    metadata = {
+        "budget": available_input_budget,
+        "estimated_tokens": final_input_tokens,
+        "dropped": dropped,
+        "truncated": dropped > 0,
+        "original_estimated_input_tokens": original_input_tokens,
+        "final_estimated_input_tokens": final_input_tokens,
+        "system_instruction_tokens": system_tokens,
+        "custom_instruction_tokens": custom_tokens,
+        "document_context_tokens": document_tokens,
+        "output_reservation_tokens": reserved_output,
+        "context_window": context_window,
+        "available_input_budget": available_input_budget,
+        "safety_margin_tokens": safety,
+        "provider_overhead_tokens": provider_overhead_tokens,
+        "dropped_historical_messages": dropped,
+        "truncated_message_count": dropped,
+        "current_user_input_modified": False,
+        "omission_reason": "earlier_history_omitted" if dropped else None,
+        "notice": notice,
+        "estimator": ESTIMATOR_NAME,
+    }
     return ContextPlan(
         turns=kept,
-        dropped=max(0, dropped),
+        dropped=dropped,
         truncated=dropped > 0,
-        estimated_tokens=used,
+        estimated_tokens=final_input_tokens,
         notice=notice,
-        metadata={"budget": budget, "estimated_tokens": used, "dropped": max(0, dropped)},
+        metadata=metadata,
+        current_user_input_modified=False,
     )

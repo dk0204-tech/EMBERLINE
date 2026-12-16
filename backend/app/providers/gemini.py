@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 
 import httpx
 
 from app.core.config import Settings
 from app.core.errors import ProviderError
-from app.providers.base import ChatProvider, ChatTurn, ImageInput
+from app.providers.base import (
+    ChatProvider,
+    ChatTurn,
+    ImageInput,
+    normalize_finish_reason,
+)
 from app.providers.transport import status_error, transport_error
+from app.services.generation_profiles import GenerationProfile, resolve_generation_profile
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -48,22 +55,48 @@ class GeminiProvider(ChatProvider):
             )
         return self._owned_client
 
-    def _body(self, turns: list[ChatTurn], system: str | None) -> dict[str, object]:
+    def _body(
+        self,
+        turns: list[ChatTurn],
+        system: str | None,
+        profile: GenerationProfile | None,
+        model: str = "",
+    ) -> dict[str, object]:
+        resolved = profile or resolve_generation_profile(
+            None, "gemini", model or "gemini-3.8-flash", mode="balanced", length="standard"
+        )
         contents = [
             {"role": "model" if t.role == "assistant" else "user", "parts": _parts_for(t)}
             for t in turns
             if t.content or t.images
         ]
+        generation: dict[str, object] = {
+            "maxOutputTokens": resolved.max_output_tokens,
+        }
+        if resolved.supports_temperature and resolved.temperature is not None:
+            generation["temperature"] = resolved.temperature
+        if resolved.supports_top_p and resolved.top_p is not None:
+            generation["topP"] = resolved.top_p
+        if resolved.thinking_level:
+            generation["thinkingConfig"] = {
+                "thinkingLevel": resolved.thinking_level,
+                "includeThoughts": False,
+            }
         body: dict[str, object] = {
             "contents": contents,
-            "generationConfig": {"temperature": 0.7, "topP": 0.95, "maxOutputTokens": 8192},
+            "generationConfig": generation,
         }
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}
         return body
 
-    async def stream_response(
-        self, turns: list[ChatTurn], model: str, system: str | None = None
+    async def _stream(
+        self,
+        turns: list[ChatTurn],
+        model: str,
+        system: str | None,
+        profile: GenerationProfile | None,
+        on_finish: Callable[[str], None] | None,
     ) -> AsyncIterator[str]:
         if not self.configured:
             raise ProviderError("provider_unavailable", "Gemini is not configured.", 503)
@@ -74,9 +107,14 @@ class GeminiProvider(ChatProvider):
             "Content-Type": "application/json",
         }
         emitted = False
+        reported = False
         try:
             async with client.stream(
-                "POST", url, params={"alt": "sse"}, json=self._body(turns, system), headers=headers
+                "POST",
+                url,
+                params={"alt": "sse"},
+                json=self._body(turns, system, profile, model),
+                headers=headers,
             ) as response:
                 if response.status_code != 200:
                     await response.aread()
@@ -98,15 +136,22 @@ class GeminiProvider(ChatProvider):
                         )
                     for candidate in event.get("candidates", []):
                         for part in candidate.get("content", {}).get("parts", []):
+                            # Never expose internal thought parts to the conversation.
+                            if part.get("thought") is True:
+                                continue
                             text = part.get("text")
                             if text:
                                 emitted = True
                                 yield text
-                        reason = candidate.get("finishReason")
-                        if reason in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST"):
-                            raise ProviderError(
-                                "content_filtered", "The model declined this request.", 400
-                            )
+                        reason = normalize_finish_reason(candidate.get("finishReason"))
+                        if reason:
+                            if reason == "content_filter":
+                                raise ProviderError(
+                                    "content_filtered", "The model declined this request.", 400
+                                )
+                            if on_finish is not None and not reported:
+                                reported = True
+                                on_finish(reason)
         except ProviderError:
             raise
         except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -117,6 +162,26 @@ class GeminiProvider(ChatProvider):
                 "The model returned no text. It may have blocked the request.",
                 502,
             )
+
+    async def stream_response(
+        self, turns: list[ChatTurn], model: str, system: str | None = None
+    ) -> AsyncIterator[str]:
+        async with aclosing(self._stream(turns, model, system, None, None)) as stream:
+            async for delta in stream:
+                yield delta
+
+    async def stream_chat(
+        self,
+        turns: list[ChatTurn],
+        model: str,
+        system: str | None = None,
+        *,
+        profile: GenerationProfile | None = None,
+        on_finish: Callable[[str], None] | None = None,
+    ) -> AsyncIterator[str]:
+        async with aclosing(self._stream(turns, model, system, profile, on_finish)) as stream:
+            async for delta in stream:
+                yield delta
 
     async def analyze_image(self, image: ImageInput, prompt: str, model: str) -> str:
         turn = ChatTurn(role="user", content=prompt, images=[image])

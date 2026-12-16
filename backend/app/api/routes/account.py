@@ -22,10 +22,14 @@ from app.database.models import (
     Document,
     DocumentChunk,
     GeneratedImage,
+    MemoryEntry,
     Message,
     Profile,
+    Project,
+    SavedPrompt,
     UsageRecord,
     UserPreference,
+    Workspace,
 )
 from app.database.session import persistence_available, session_scope
 from app.services.account import find_active_job, start_or_resume
@@ -132,6 +136,32 @@ async def export_account(
             {"kind": row.kind, "provider": row.provider, "model": row.model, "created_at": _iso(row.created_at)}
             for row in usage
         ]
+        workspace = (
+            await session.execute(
+                select(Workspace).where(Workspace.user_id == user.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        projects = (
+            await session.execute(
+                select(Project)
+                .where(Project.user_id == user.id)
+                .order_by(Project.created_at)
+            )
+        ).scalars().all()
+        saved_prompts = (
+            await session.execute(
+                select(SavedPrompt)
+                .where(SavedPrompt.user_id == user.id)
+                .order_by(SavedPrompt.created_at)
+            )
+        ).scalars().all()
+        memories = (
+            await session.execute(
+                select(MemoryEntry)
+                .where(MemoryEntry.user_id == user.id)
+                .order_by(MemoryEntry.created_at)
+            )
+        ).scalars().all()
         transcriptions = (
             await session.execute(
                 select(AudioTranscription)
@@ -155,20 +185,66 @@ async def export_account(
 
     payload = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
-        "format_version": 2,
+        "format_version": 3,
         "complete": not missing_images,
         "missing_images": missing_images,
         "profile": {
             "id": user.id,
             "email": user.email,
             "display_name": profile.display_name if profile else None,
+            "onboarding_completed": bool(profile.onboarding_completed) if profile else False,
         },
+        "workspace": {"id": workspace.id, "name": workspace.name} if workspace else None,
+        "projects": [
+            {
+                "id": row.id,
+                "name": row.name,
+                "description": row.description,
+                "icon": row.icon,
+                "instructions": row.instructions,
+                "preferred_model": row.preferred_model,
+                "archived": row.archived,
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+            }
+            for row in projects
+        ],
+        "saved_prompts": [
+            {
+                "id": row.id,
+                "title": row.title,
+                "description": row.description,
+                "body": row.body,
+                "category": row.category,
+                "tags": row.tags,
+                "favorite": row.favorite,
+                "current_version": row.current_version,
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+            }
+            for row in saved_prompts
+        ],
+        "memory_entries": [
+            {
+                "id": row.id,
+                "scope": row.scope,
+                "project_id": row.project_id,
+                "content": row.content,
+                "source": row.source,
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+            }
+            for row in memories
+        ],
         "preferences": (
             {
                 "ball_preset": preferences.ball_preset,
                 "animation_quality": preferences.animation_quality,
                 "reduced_motion": preferences.reduced_motion,
                 "theme": preferences.theme,
+                "default_response_mode": preferences.default_response_mode,
+                "default_model": preferences.default_model,
+                "memory_enabled": preferences.memory_enabled,
             }
             if preferences
             else None

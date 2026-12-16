@@ -14,6 +14,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useChat } from '@/hooks/useChat';
 import { useSettings } from '@/hooks/useSettings';
 import { api } from '@/lib/api';
+import { phase11Api } from '@/lib/phase11-api';
 import {
   DK_DELTA_ID,
   DK_DELTA_MODEL_INFO,
@@ -117,7 +118,16 @@ export function ChatWorkspace() {
   const [authPassword, setAuthPassword] = useState('');
   const [authMessage, setAuthMessage] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
-  const [promptSeed, setPromptSeed] = useState<string | null>(null);
+  const [promptSeed, setPromptSeed] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const seed = new URLSearchParams(window.location.search).get('prompt');
+    return seed ? seed.slice(0, 8000) : null;
+  });
+  const [projectId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('project');
+  });
+  const [projectName, setProjectName] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
@@ -393,8 +403,32 @@ export function ChatWorkspace() {
     allowFallback: settings.allowFallback,
     responseMode: settings.responseMode,
     responseLength: settings.responseLength,
+    projectId,
+    useMemory: true,
     onExchange: handleExchange,
   });
+
+  useEffect(() => {
+    if (!projectId || !token) return;
+    let active = true;
+    phase11Api
+      .project(projectId, token)
+      .then((project) => {
+        if (!active) return;
+        setProjectName(project.name);
+        if (project.preferred_model && !userManuallyChoseModel) {
+          setModel((current) =>
+            current === project.preferred_model || !models.some((item) => item.id === project.preferred_model)
+              ? current
+              : project.preferred_model,
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [projectId, token, models, userManuallyChoseModel]);
 
   const handleSend = useCallback(
     (text: string, images?: { mime: string; data: string; url?: string; path?: string }[]) => {
@@ -753,6 +787,15 @@ export function ChatWorkspace() {
               <Menu size={17} />
             </button>
             <span className="chat-title">{currentTitle}</span>
+            {projectId && token ? (
+              <Link
+                href={`/projects/${projectId}`}
+                className="hidden rounded-full border border-[var(--hairline)] px-2 py-0.5 text-[0.58rem] uppercase tracking-[0.12em] text-[var(--apricot)] sm:inline"
+                title="Project context is active for this conversation"
+              >
+                Project · {projectName || 'loading'}
+              </Link>
+            ) : null}
             {loadingConversation ? <span className="spinner" aria-label="Loading conversation" /> : null}
             {!remoteHistory ? (
               <span className="hidden rounded-full border border-[var(--hairline-soft)] px-2 py-0.5 text-[0.58rem] uppercase tracking-[0.12em] text-[var(--faint)] sm:inline">

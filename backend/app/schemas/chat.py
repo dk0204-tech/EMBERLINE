@@ -14,6 +14,8 @@ class ChatRequest(BaseModel):
     custom_instructions: str | None = Field(default=None, max_length=2000)
     request_id: str | None = Field(default=None, max_length=80)
     document_ids: list[str] = Field(default_factory=list, max_length=20)
+    project_id: str | None = Field(default=None, max_length=64)
+    use_memory: bool = True
     allow_fallback: bool = False
     response_mode: Literal["fast", "balanced", "deep"] = "balanced"
     response_length: Literal["concise", "standard", "detailed"] = "standard"
@@ -27,7 +29,7 @@ class ChatRequest(BaseModel):
             raise ValueError("The message is empty.")
         return value
 
-    @field_validator("conversation_id", "request_id")
+    @field_validator("conversation_id", "request_id", "project_id")
     @classmethod
     def no_control_chars(cls, value: str | None) -> str | None:
         if value is not None and any(ord(c) < 32 for c in value):

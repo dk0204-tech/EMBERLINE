@@ -31,6 +31,8 @@ interface UseChatOptions {
   allowFallback?: boolean;
   responseMode?: ResponseMode;
   responseLength?: ResponseLength;
+  projectId?: string | null;
+  useMemory?: boolean;
   onExchange?: (
     messages: ChatMessage[],
     conversationId: string | null,
@@ -45,6 +47,8 @@ export function useChat({
   allowFallback,
   responseMode = 'balanced',
   responseLength = 'standard',
+  projectId = null,
+  useMemory = true,
   onExchange,
 }: UseChatOptions) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -272,6 +276,8 @@ export function useChat({
             requestId,
             token,
             documentIds,
+            projectId,
+            useMemory,
             allowFallback,
             responseMode,
             responseLength,
@@ -424,7 +430,17 @@ export function useChat({
         });
       }
     },
-    [allowFallback, appendWarning, conversationId, model, responseLength, responseMode, token],
+    [
+      allowFallback,
+      appendWarning,
+      conversationId,
+      model,
+      projectId,
+      responseLength,
+      responseMode,
+      token,
+      useMemory,
+    ],
   );
 
   const send = useCallback(

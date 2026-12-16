@@ -57,7 +57,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit & { token?: string | null }): Promise<T> {
+export async function apiRequest<T>(path: string, init?: RequestInit & { token?: string | null }): Promise<T> {
   const { token, headers, ...rest } = init ?? {};
   let response: Response;
   try {
@@ -90,6 +90,8 @@ async function request<T>(path: string, init?: RequestInit & { token?: string | 
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
+
+const request = apiRequest;
 
 export const api = {
   publicConfig: () => request<PublicConfig>('/api/v1/config/public'),
@@ -344,6 +346,8 @@ interface StreamOptions {
   requestId: string;
   token?: string | null;
   documentIds?: string[];
+  projectId?: string | null;
+  useMemory?: boolean;
   allowFallback?: boolean;
   responseMode?: ResponseMode;
   responseLength?: ResponseLength;
@@ -392,6 +396,8 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
         conversation_id: options.conversationId,
         request_id: options.requestId,
         document_ids: options.documentIds ?? [],
+        project_id: options.projectId ?? null,
+        use_memory: options.useMemory ?? true,
         allow_fallback: options.allowFallback ?? false,
         response_mode: options.responseMode ?? 'balanced',
         response_length: options.responseLength ?? 'standard',

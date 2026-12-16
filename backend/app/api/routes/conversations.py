@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_storage
 from app.auth.deps import AuthUser, user_required
+from app.core.errors import AppError
 from app.database.models import Conversation, Message
 from app.database.session import get_session
 from app.schemas.conversation import (
@@ -21,6 +22,7 @@ from app.services.conversations import (
     list_conversations,
     owned_conversation,
 )
+from app.services.workspace import owned_project
 from app.storage.supabase import SupabaseStorage
 
 router = APIRouter(prefix="/api/v1/conversations", tags=["conversations"])
@@ -41,7 +43,13 @@ async def create_conversation(
     session: AsyncSession = Depends(get_session),
 ) -> ConversationOut:
     await ensure_profile(session, user.id, user.email)
-    conversation = Conversation(user_id=user.id, title=payload.title, model=payload.model)
+    project_id = None
+    if payload.project_id:
+        project = await owned_project(session, payload.project_id, user.id)
+        project_id = project.id
+    conversation = Conversation(
+        user_id=user.id, title=payload.title, model=payload.model, project_id=project_id
+    )
     session.add(conversation)
     await session.commit()
     await session.refresh(conversation)
@@ -87,7 +95,15 @@ async def rename_conversation(
     session: AsyncSession = Depends(get_session),
 ) -> ConversationOut:
     conversation = await owned_conversation(session, conversation_id, user.id)
-    conversation.title = payload.title.strip()
+    fields = payload.model_fields_set
+    if "title" in fields and payload.title is not None:
+        conversation.title = payload.title.strip()
+    if "project_id" in fields:
+        if payload.project_id:
+            project = await owned_project(session, payload.project_id, user.id)
+            conversation.project_id = project.id
+        else:
+            conversation.project_id = None
     await session.commit()
     await session.refresh(conversation)
     return ConversationOut.model_validate(conversation)

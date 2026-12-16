@@ -20,6 +20,7 @@ class Profile(Base):
     id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True)
     email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     display_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -35,6 +36,9 @@ class Conversation(Base):
     )
     title: Mapped[str] = mapped_column(String(160), default="New conversation")
     model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    project_id: Mapped[str | None] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -127,6 +131,9 @@ class UserPreference(Base):
     animation_quality: Mapped[str] = mapped_column(String(16), default="auto")
     reduced_motion: Mapped[bool] = mapped_column(Boolean, default=False)
     theme: Mapped[str] = mapped_column(String(16), default="dark")
+    default_response_mode: Mapped[str] = mapped_column(String(16), default="balanced")
+    default_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    memory_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
@@ -315,4 +322,328 @@ class AudioTranscription(Base):
     __table_args__ = (
         Index("ix_audio_transcriptions_user_created", "user_id", "created_at"),
     )
+
+
+class Workspace(Base):
+    """A user's personal workspace. One default workspace is created on demand."""
+
+    __tablename__ = "workspaces"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), default="Personal workspace")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (Index("ix_workspaces_user", "user_id"),)
+
+
+class Project(Base):
+    """A personal project. Instructions and documents belong only to it."""
+
+    __tablename__ = "projects"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text, default="")
+    icon: Mapped[str] = mapped_column(String(32), default="folder")
+    instructions: Mapped[str] = mapped_column(Text, default="")
+    preferred_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (Index("ix_projects_user_updated", "user_id", "updated_at"),)
+
+
+class ProjectDocument(Base):
+    """Membership row. Both the project and document must belong to one user."""
+
+    __tablename__ = "project_documents"
+
+    project_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    document_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_project_documents_document", "document_id"),)
+
+
+class MemoryEntry(Base):
+    """User-controlled memory. Never training data and never auto-ingested."""
+
+    __tablename__ = "memory_entries"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    scope: Mapped[str] = mapped_column(String(16), default="global")
+    project_id: Mapped[str | None] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    content: Mapped[str] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(String(160), default="manual")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (Index("ix_memory_entries_user_scope", "user_id", "scope"),)
+
+
+class SavedPrompt(Base):
+    __tablename__ = "saved_prompts"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    body: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(80), default="general")
+    tags: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    favorite: Mapped[bool] = mapped_column(Boolean, default=False)
+    current_version: Mapped[int] = mapped_column(default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (Index("ix_saved_prompts_user_updated", "user_id", "updated_at"),)
+
+
+class PromptVersion(Base):
+    __tablename__ = "prompt_versions"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    prompt_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("saved_prompts.id", ondelete="CASCADE"), index=True
+    )
+    version: Mapped[int] = mapped_column(default=1)
+    title: Mapped[str] = mapped_column(String(160))
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("prompt_id", "version", name="uq_prompt_versions_prompt_version"),)
+
+
+class Workflow(Base):
+    __tablename__ = "workflows"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (Index("ix_workflows_user_updated", "user_id", "updated_at"),)
+
+
+class WorkflowStep(Base):
+    __tablename__ = "workflow_steps"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    workflow_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("workflows.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(default=0)
+    title: Mapped[str] = mapped_column(String(160))
+    instruction: Mapped[str] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    input_from: Mapped[int | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_workflow_steps_workflow_position", "workflow_id", "position"),)
+
+
+class WorkflowRun(Base):
+    __tablename__ = "workflow_runs"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    workflow_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("workflows.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    input: Mapped[str] = mapped_column(Text, default="")
+    output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_workflow_runs_user_created", "user_id", "created_at"),)
+
+
+class WorkflowRunStep(Base):
+    __tablename__ = "workflow_run_steps"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    run_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("workflow_runs.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(default=0)
+    title: Mapped[str] = mapped_column(String(160))
+    instruction: Mapped[str] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    resolved_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    input: Mapped[str | None] = mapped_column(Text, nullable=True)
+    output: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (Index("ix_workflow_run_steps_run_position", "run_id", "position"),)
+
+
+class ForgeDataset(Base):
+    """Dataset metadata and validated entries owned by one user."""
+
+    __tablename__ = "forge_datasets"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(300))
+    license: Mapped[str] = mapped_column(String(120))
+    license_url: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    task_category: Mapped[str] = mapped_column(String(80), default="general")
+    language: Mapped[str] = mapped_column(String(32), default="en")
+    version: Mapped[int] = mapped_column(default=1)
+    status: Mapped[str] = mapped_column(String(24), default="validated")
+    content_hash: Mapped[str] = mapped_column(String(64))
+    row_count: Mapped[int] = mapped_column(default=0)
+    entries: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    quality_report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (Index("ix_forge_datasets_user_updated", "user_id", "updated_at"),)
+
+
+class ForgeExperiment(Base):
+    """A training experiment record. Progress comes from actual run events."""
+
+    __tablename__ = "forge_experiments"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    run_id: Mapped[str] = mapped_column(String(100), unique=True)
+    name: Mapped[str] = mapped_column(String(160))
+    base_model: Mapped[str] = mapped_column(String(200))
+    base_revision: Mapped[str] = mapped_column(String(64))
+    dataset_id: Mapped[str | None] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("forge_datasets.id", ondelete="SET NULL"), nullable=True
+    )
+    dataset_version: Mapped[int | None] = mapped_column(nullable=True)
+    dataset_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    library_versions: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    hardware: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="planned")
+    loss_history: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    validation_metrics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    checkpoint_paths: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_forge_experiments_user_created", "user_id", "created_at"),)
+
+
+class ForgeEvaluation(Base):
+    __tablename__ = "forge_evaluations"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    experiment_id: Mapped[str | None] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("forge_experiments.id", ondelete="SET NULL"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(160))
+    base_model: Mapped[str] = mapped_column(String(200))
+    candidate_model: Mapped[str] = mapped_column(String(200))
+    dataset_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="pending")
+    results: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    category_results: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    regression_flags: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    promotion_eligible: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (Index("ix_forge_evaluations_user_created", "user_id", "created_at"),)
+
+
+class ForgeArtifact(Base):
+    """Registry record. Weight binaries stay in artifact storage, never here."""
+
+    __tablename__ = "forge_artifacts"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    experiment_id: Mapped[str | None] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("forge_experiments.id", ondelete="SET NULL"), nullable=True
+    )
+    evaluation_id: Mapped[str | None] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("forge_evaluations.id", ondelete="SET NULL"), nullable=True
+    )
+    identity: Mapped[str] = mapped_column(String(160))
+    kind: Mapped[str] = mapped_column(String(32), default="adapter")
+    version: Mapped[str] = mapped_column(String(40), default="0.1.0")
+    base_model: Mapped[str] = mapped_column(String(200))
+    base_revision: Mapped[str] = mapped_column(String(64))
+    artifact_uri: Mapped[str] = mapped_column(String(500))
+    checksum_sha256: Mapped[str] = mapped_column(String(64))
+    license: Mapped[str] = mapped_column(String(120))
+    license_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    lineage: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    model_card: Mapped[str] = mapped_column(Text, default="")
+    validation_state: Mapped[str] = mapped_column(String(32), default="unvalidated")
+    release_state: Mapped[str] = mapped_column(String(32), default="registered")
+    runtime_compatible: Mapped[bool] = mapped_column(Boolean, default=False)
+    browser_compatible: Mapped[bool] = mapped_column(Boolean, default=False)
+    inference_format: Mapped[str] = mapped_column(String(40), default="unknown")
+    promoted_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    release_history: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (Index("ix_forge_artifacts_user_updated", "user_id", "updated_at"),)
 

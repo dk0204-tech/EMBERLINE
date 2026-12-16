@@ -42,6 +42,7 @@ from app.services.generation_profiles import (
     GenerationProfile,
     resolve_generation_profile,
 )
+from app.services.project_context import resolve_chat_context
 from app.services.long_document import (
     all_sources,
     full_document_context,
@@ -218,6 +219,28 @@ async def chat_stream(
     has_images = any(turn.images for turn in payload.messages)
     request_id = payload.request_id or new_request_id()
     owner = user.id if user else None
+    project_instructions = ""
+    memory_instructions = ""
+    resolved_project_id: str | None = None
+    if user and persistence_available():
+        async with session_scope() as context_session:
+            chat_context = await resolve_chat_context(
+                context_session,
+                user_id=user.id,
+                conversation_id=payload.conversation_id,
+                project_id=payload.project_id,
+                requested_document_ids=list(payload.document_ids),
+                use_memory=payload.use_memory,
+            )
+        resolved_project_id = chat_context.project_id
+        if chat_context.project_instructions:
+            project_instructions = (
+                "Project instructions (apply only to the selected project):\n"
+                f"{chat_context.project_instructions}"
+            )
+        memory_instructions = chat_context.memory_text
+        if chat_context.document_ids != list(payload.document_ids):
+            payload = payload.model_copy(update={"document_ids": chat_context.document_ids})
     prepared = prepare_chat(
         model_router,
         request_id=request_id,
@@ -250,12 +273,17 @@ async def chat_stream(
         raise AppError("duplicate_request", "This request is already running.", 409)
 
     base_system = DEFAULT_SYSTEM_PROMPT
-    custom_instructions = (
-        "User preferences (lower priority than the rules above):\n"
-        f"{payload.custom_instructions}"
-        if payload.custom_instructions
-        else ""
-    )
+    instruction_parts: list[str] = []
+    if payload.custom_instructions:
+        instruction_parts.append(
+            "User preferences (lower priority than the rules above):\n"
+            f"{payload.custom_instructions}"
+        )
+    if project_instructions:
+        instruction_parts.append(project_instructions)
+    if memory_instructions:
+        instruction_parts.append(memory_instructions)
+    custom_instructions = "\n\n".join(instruction_parts)
     system = base_system
     if custom_instructions:
         system = f"{system}\n\n{custom_instructions}"
@@ -458,6 +486,7 @@ async def chat_stream(
                         f"{full}\n\n[Incomplete response: generation cancelled by the user.]",
                         used_model,
                         storage,
+                        project_id=resolved_project_id,
                     )
                 final_status = "cancelled"
                 yield sse(
@@ -523,7 +552,13 @@ async def chat_stream(
             conversation_id = payload.conversation_id
             if user and persistence_available():
                 conversation_id = await _persist(
-                    user, payload, last_user, saved_full, used_model, storage
+                    user,
+                    payload,
+                    last_user,
+                    saved_full,
+                    used_model,
+                    storage,
+                    project_id=resolved_project_id,
                 )
                 if conversation_id is None:
                     yield sse(
@@ -602,6 +637,7 @@ async def _persist(
     full: str,
     model_id: str,
     storage: SupabaseStorage,
+    project_id: str | None = None,
 ) -> str | None:
     attachments = await _store_attachments(user, last_user, storage)
     if payload.document_ids:
@@ -619,6 +655,7 @@ async def _persist(
                 full,
                 model_id,
                 attachments or None,
+                project_id=project_id,
             )
     except Exception:  # noqa: BLE001
         logger.exception("persistence_failed conversation=%s", payload.conversation_id)

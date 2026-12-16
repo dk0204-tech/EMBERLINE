@@ -64,6 +64,7 @@ async def save_turn(
     assistant_content: str,
     model: str,
     attachments: list[dict] | None,
+    project_id: str | None = None,
 ) -> str | None:
     """Persist one exchange. Returns the conversation id, or None without auth."""
     if not user_id:
@@ -80,9 +81,13 @@ async def save_turn(
             user_id=user_id,
             title=title_from(user_content) if user_content else title_from(assistant_content),
             model=model,
+            project_id=project_id,
         )
         session.add(conversation)
         await session.flush()
+    elif conversation.project_id is None and project_id:
+        # Project ownership was checked before the chat request started.
+        conversation.project_id = project_id
     conversation.updated_at = func.now()
     session.add(
         Message(

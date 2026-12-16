@@ -14,11 +14,18 @@ from app.api.routes import (
     chat,
     conversations,
     documents,
+    forge,
     health,
     images,
     local_models,
+    memory,
     meta,
     model_hub,
+    profile,
+    projects,
+    prompts,
+    search,
+    workflows,
 )
 from app.audio.router import AudioRouter
 from app.core.body_limit import AudioBodyLimitMiddleware
@@ -112,3 +119,11 @@ app.include_router(documents.router)
 app.include_router(images.router)
 app.include_router(audio.router)
 app.include_router(account.router)
+app.include_router(profile.router)
+app.include_router(projects.router)
+app.include_router(prompts.router)
+app.include_router(memory.router)
+app.include_router(search.router)
+app.include_router(forge.router)
+app.include_router(workflows.router)
+app.include_router(workflows.runs_router)

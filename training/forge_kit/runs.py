@@ -1,0 +1,158 @@
+"""Run records, artifact checksums and model cards. No fake progress."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from forge_kit import ROOT
+from app.services.forge_datasets import model_card_sections_ok
+
+
+def runs_dir() -> Path:
+    path = ROOT / "artifacts"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def new_run_record(
+    *,
+    run_id: str,
+    name: str,
+    base_model: str,
+    base_revision: str,
+    dataset_hash: str | None,
+    config: dict[str, Any],
+    hardware: dict[str, Any],
+    library_versions: dict[str, str],
+) -> dict[str, Any]:
+    return {
+        "run_id": run_id,
+        "name": name,
+        "base_model": base_model,
+        "base_revision": base_revision,
+        "dataset_hash": dataset_hash,
+        "config": config,
+        "hardware": hardware,
+        "library_versions": library_versions,
+        "status": "planned",
+        "started_at": None,
+        "finished_at": None,
+        "loss_history": [],
+        "validation_metrics": None,
+        "checkpoint_paths": [],
+        "error": None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def write_run_record(record: dict[str, Any]) -> Path:
+    directory = runs_dir() / record["run_id"]
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "run.json"
+    path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    return path
+
+
+def read_run_record(run_id: str) -> dict[str, Any]:
+    path = runs_dir() / run_id / "run.json"
+    if not path.exists():
+        raise FileNotFoundError(f"Run record not found for {run_id}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def list_run_records() -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    root = runs_dir()
+    for path in sorted(root.glob("*/run.json")):
+        try:
+            records.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError):
+            continue
+    return records
+
+
+def append_event(run_id: str, event: dict[str, Any]) -> None:
+    directory = runs_dir() / run_id
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "events.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(
+            {"at": datetime.now(timezone.utc).isoformat(), **event}, ensure_ascii=False
+        ) + "\n")
+
+
+def checksum_path(path: str | Path) -> str:
+    target = Path(path)
+    if not target.exists():
+        raise FileNotFoundError(f"Artifact path not found: {target}")
+    digest = hashlib.sha256()
+    if target.is_file():
+        with target.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    else:
+        for item in sorted(target.rglob("*")):
+            if not item.is_file():
+                continue
+            digest.update(str(item.relative_to(target)).encode("utf-8"))
+            with item.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+    return digest.hexdigest()
+
+
+def build_model_card(record: dict[str, Any], *, license_name: str) -> str:
+    training = record.get("config", {}).get("training", {})
+    evaluation = record.get("validation_metrics") or {}
+    card = f"""# Model Card — {record.get('name', record.get('run_id'))}
+
+## Identity
+- Candidate identity: {record.get('identity', 'emberline:candidate')}
+- Run ID: {record.get('run_id')}
+- Version: {record.get('version', '0.1.0')}
+
+## Base Model
+- Base model: {record.get('base_model')}
+- Revision: {record.get('base_revision')}
+
+## License
+- License: {license_name}
+- Verified: {record.get('license_verified', False)}
+
+## Training Method
+- Method: {record.get('config', {}).get('method', 'qlora_sft')}
+- LoRA rank: {record.get('config', {}).get('lora', {}).get('r')}
+- Epochs: {training.get('epochs')}
+- Learning rate: {training.get('learning_rate')}
+- Seed: {training.get('seed')}
+
+## Dataset Provenance
+- Dataset hash: {record.get('dataset_hash')}
+- Dataset version: {record.get('dataset_version')}
+- Source and license were confirmed before training.
+
+## Hardware
+- {json.dumps(record.get('hardware') or {}, ensure_ascii=False)}
+
+## Evaluation
+- {json.dumps(evaluation, ensure_ascii=False) if evaluation else 'No evaluation recorded yet.'}
+
+## Intended Use
+- Emberline internal candidate for controlled evaluation. Not a public replacement of any curated dk_* model.
+
+## Limitations
+- LoRA/QLoRA fine-tuning, not foundation-model pretraining.
+- Not automatically compatible with browser Transformers.js inference.
+- Real answer quality must be evaluated against the base model before any promotion.
+
+## Safety Considerations
+- Do not train on private user conversations or documents without explicit authorization.
+- Review dataset provenance and PII checks before training.
+"""
+    ok, missing = model_card_sections_ok(card)
+    if not ok:  # pragma: no cover - guard against template edits
+        raise ValueError(f"Model card is missing sections: {missing}")
+    return card

@@ -15,8 +15,8 @@ Result: exit 0; dataset loaded (12 cases); payload, context and routing checks c
 | Identity | Provider / model | Context | Profile output (standard) | Reasoning control (balanced) | Offline payload checks |
 | --- | --- | --- | --- | --- | --- |
 | `dk_alpha` | Gemini / `gemini-3.8-flash` | 1,048,576 | 4,096 | `thinkingLevel: MEDIUM` | No temperature/topP sent; thinking config built |
-| `dk_beta` | Groq / `openai/gpt-oss-120b` | 131,072 | 4,096 | `reasoning_effort: medium`, `reasoning_format: hidden` | Uses `max_completion_tokens`; no `max_tokens`; documented effort only |
-| `dk_gamma` | Groq / `qwen/qwen3.8-27b` | 131,072 | 4,096 | `reasoning_effort: medium`, `reasoning_format: hidden` | Uses `max_completion_tokens`; Fast uses `none`; Deep uses `high` |
+| `dk_beta` | Groq / `openai/gpt-oss-120b` | 131,072 | 4,096 | `reasoning_effort: medium`, `include_reasoning: false` | Uses `max_completion_tokens`; no `max_tokens`; no `reasoning_format`; documented effort only |
+| `dk_gamma` | Groq / `qwen/qwen3.8-27b` | 131,072 | 4,096 | `reasoning_effort: medium`, `reasoning_format: hidden` | Uses `max_completion_tokens`; Fast uses `none`; Deep uses `high`; no `include_reasoning`; 2,048 image tokens |
 | `dk_delta` | Browser-local Qwen2.5 0.5B | 4,096 | 256 fixed | None | Local-only metadata; never switches to hosted |
 
 Offline checks also verified that no case modified the current user input and that every curated model resolves the expected generation profile. Offline mode explicitly reports that it does not measure answer quality.

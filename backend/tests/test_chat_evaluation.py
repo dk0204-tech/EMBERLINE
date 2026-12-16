@@ -74,8 +74,14 @@ def test_offline_evaluation_validates_profiles_and_payloads_without_network() ->
     assert checks["dk_beta"]["max_completion_tokens"] == 4_096
     assert checks["dk_beta"]["uses_deprecated_max_tokens"] is False
     assert checks["dk_beta"]["reasoning_effort"] == "medium"
-    assert checks["dk_beta"]["reasoning_format"] == "hidden"
+    assert checks["dk_beta"]["include_reasoning"] is False
+    assert checks["dk_beta"]["reasoning_format"] is None
+    assert checks["dk_beta"]["image_tokens_per_image"] == 0
     assert checks["dk_gamma"]["reasoning_effort"] == "medium"
+    assert checks["dk_gamma"]["reasoning_format"] == "hidden"
+    assert checks["dk_gamma"]["include_reasoning"] is None
+    assert checks["dk_gamma"]["image_tokens_per_image"] == 2_048
+    assert checks["dk_alpha"]["image_tokens_per_image"] == 1_600
     assert checks["dk_delta"]["never_switches_to_hosted"] is True
     assert all(item["no_current_input_truncation"] for item in checks.values())
     assert "does not measure model answer quality" in report["warning"]

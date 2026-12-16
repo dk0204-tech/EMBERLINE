@@ -16,7 +16,9 @@ from dataclasses import dataclass, field
 from app.core.errors import AppError
 from app.providers.base import ChatTurn
 
-IMAGE_TOKENS = 1_600
+DEFAULT_IMAGE_TOKENS = 1_600
+# Backward-compatible name for callers that do not pass a model-specific value.
+IMAGE_TOKENS = DEFAULT_IMAGE_TOKENS
 MESSAGE_OVERHEAD_TOKENS = 8
 PROVIDER_PAYLOAD_OVERHEAD_TOKENS = 32
 NOTICE_RESERVE_TOKENS = 96
@@ -62,12 +64,9 @@ def estimate_tokens(text: str) -> int:
     return max(1, math.ceil(tokens))
 
 
-def estimate_turn(turn: ChatTurn) -> int:
-    return (
-        estimate_tokens(turn.content)
-        + IMAGE_TOKENS * len(turn.images)
-        + MESSAGE_OVERHEAD_TOKENS
-    )
+def estimate_turn(turn: ChatTurn, *, image_tokens: int = DEFAULT_IMAGE_TOKENS) -> int:
+    image_cost = max(0, int(image_tokens)) * len(turn.images)
+    return estimate_tokens(turn.content) + image_cost + MESSAGE_OVERHEAD_TOKENS
 
 
 def estimate_system_tokens(system: str | None) -> int:
@@ -99,6 +98,7 @@ def build_context(
     custom_instructions: str = "",
     provider_overhead_tokens: int = PROVIDER_PAYLOAD_OVERHEAD_TOKENS,
     safety_tokens: int | None = None,
+    image_tokens: int = DEFAULT_IMAGE_TOKENS,
 ) -> ContextPlan:
     """Plan an input that fits the actual model context window.
 
@@ -108,6 +108,7 @@ def build_context(
     ``input_too_large``. Only older complete messages may be omitted.
     """
     context_window = int(context_window)
+    image_tokens = max(0, int(image_tokens))
     if context_window <= 0:
         raise AppError(
             "context_budget_exceeded",
@@ -140,7 +141,9 @@ def build_context(
         - NOTICE_RESERVE_TOKENS,
     )
 
-    original_turn_tokens = sum(estimate_turn(turn) for turn in turns)
+    original_turn_tokens = sum(
+        estimate_turn(turn, image_tokens=image_tokens) for turn in turns
+    )
     original_input_tokens = fixed_tokens + original_turn_tokens
 
     if not turns:
@@ -159,6 +162,8 @@ def build_context(
             "available_input_budget": available_input_budget,
             "safety_margin_tokens": safety,
             "provider_overhead_tokens": provider_overhead_tokens,
+            "image_tokens_per_image": image_tokens,
+            "estimated_image_input_tokens": 0,
             "dropped_historical_messages": 0,
             "truncated_message_count": 0,
             "current_user_input_modified": False,
@@ -169,7 +174,7 @@ def build_context(
         return ContextPlan(turns=[], metadata=metadata)
 
     latest = turns[-1]
-    latest_cost = estimate_turn(latest)
+    latest_cost = estimate_turn(latest, image_tokens=image_tokens)
     if latest_cost > available_input_budget:
         raise AppError(
             "input_too_large",
@@ -200,7 +205,7 @@ def build_context(
     used = 0
     for group_index in range(len(groups) - 1, -1, -1):
         group = groups[group_index]
-        cost = sum(estimate_turn(turn) for turn in group)
+        cost = sum(estimate_turn(turn, image_tokens=image_tokens) for turn in group)
         if used + cost <= available_input_budget:
             kept_groups.insert(0, group)
             used += cost
@@ -224,6 +229,7 @@ def build_context(
         )
     notice_tokens = estimate_tokens(notice) if notice else 0
     final_input_tokens = fixed_tokens + used + notice_tokens
+    kept_image_count = sum(len(turn.images) for turn in kept)
     metadata = {
         "budget": available_input_budget,
         "estimated_tokens": final_input_tokens,
@@ -239,6 +245,8 @@ def build_context(
         "available_input_budget": available_input_budget,
         "safety_margin_tokens": safety,
         "provider_overhead_tokens": provider_overhead_tokens,
+        "image_tokens_per_image": image_tokens,
+        "estimated_image_input_tokens": kept_image_count * image_tokens,
         "dropped_historical_messages": dropped,
         "truncated_message_count": dropped,
         "current_user_input_modified": False,

@@ -249,6 +249,7 @@ def run_offline_evaluation(
                     context_window,
                     profile.max_output_tokens,
                     system_text=DEFAULT_SYSTEM_PROMPT,
+                    image_tokens=profile.image_tokens_per_image,
                 )
                 case_results.append(
                     {
@@ -305,6 +306,7 @@ def run_offline_evaluation(
                     "payload_built": True,
                     "reasoning_effort": body.get("reasoning_effort"),
                     "reasoning_format": body.get("reasoning_format"),
+                    "include_reasoning": body.get("include_reasoning"),
                     "max_completion_tokens": body.get("max_completion_tokens"),
                     "uses_deprecated_max_tokens": "max_tokens" in body,
                     "max_output_within_provider_limit": profile.max_output_tokens <= max_output,
@@ -325,6 +327,7 @@ def run_offline_evaluation(
                 "identity": identity_id,
                 "profile_id": profile.profile_id,
                 "supported_reasoning": profile.reasoning_effort or profile.thinking_level,
+                "image_tokens_per_image": profile.image_tokens_per_image,
                 **payload_check,
                 "no_current_input_truncation": all(
                     item.get("current_user_input_modified") is False for item in case_results
@@ -527,6 +530,7 @@ async def run_live_evaluation(
                     profile.context_window,
                     profile.max_output_tokens,
                     system_text=DEFAULT_SYSTEM_PROMPT,
+                    image_tokens=profile.image_tokens_per_image,
                 )
                 finishes: list[str] = []
                 parts: list[str] = []

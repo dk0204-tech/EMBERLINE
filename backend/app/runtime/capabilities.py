@@ -12,6 +12,7 @@ from app.core.errors import AppError
 from app.runtime.contracts import RuntimeRequest
 
 MAX_IMAGE_BASE64_CHARS = 15_000_000
+MAX_IMAGES_PER_REQUEST = 3
 MAX_TOTAL_TEXT_CHARS = 200_000
 
 
@@ -132,18 +133,25 @@ def validate_execution(
             400,
         )
 
-    for part in request.content_parts:
-        if part.type == "image":
-            if not part.mime or not part.mime.startswith("image/"):
-                raise AppError("invalid_attachment", "The image MIME type is not valid.", 422)
-            if caps.image_types and part.mime not in caps.image_types:
-                raise AppError(
-                    "invalid_attachment",
-                    "The selected model does not accept this image type.",
-                    422,
-                )
-            if part.data and len(part.data) > MAX_IMAGE_BASE64_CHARS:
-                raise AppError("content_too_large", "The image attachment is too large.", 413)
+    image_parts = [part for part in request.content_parts if part.type == "image"]
+    if len(image_parts) > MAX_IMAGES_PER_REQUEST:
+        raise AppError(
+            "content_too_large",
+            "A chat request can include at most three images.",
+            413,
+        )
+
+    for part in image_parts:
+        if not part.mime or not part.mime.startswith("image/"):
+            raise AppError("invalid_attachment", "The image MIME type is not valid.", 422)
+        if caps.image_types and part.mime not in caps.image_types:
+            raise AppError(
+                "invalid_attachment",
+                "The selected model does not accept this image type.",
+                422,
+            )
+        if part.data and len(part.data) > MAX_IMAGE_BASE64_CHARS:
+            raise AppError("content_too_large", "The image attachment is too large.", 413)
 
     text_total = 0
     for message in request.messages:

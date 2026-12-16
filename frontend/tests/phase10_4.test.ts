@@ -100,6 +100,48 @@ describe('Phase 10.4 context estimator and model controls', () => {
     expect(alpha.lengthOutputs.detailed).toBe(8_192);
   });
 
+  it('uses model-specific image token budgets from generation metadata', () => {
+    const images = [
+      { mime: 'image/png', data: 'AAAA' },
+      { mime: 'image/png', data: 'AAAA' },
+      { mime: 'image/png', data: 'AAAA' },
+    ];
+    const baseGeneration = {
+      supported_modes: ['fast', 'balanced', 'deep'],
+      supported_lengths: ['concise', 'standard', 'detailed'],
+      default_mode: 'balanced',
+      default_length: 'standard',
+      length_output_tokens: { concise: 1_024, standard: 4_096, detailed: 8_192 },
+      reasoning_supported: true,
+    };
+    const gamma = estimateContextUsage({
+      messages: [{ role: 'user', content: 'Compare these.', images }],
+      draft: '',
+      model: model({
+        id: 'dk_gamma',
+        vision: true,
+        context_window: 131_072,
+        max_output_tokens: 16_384,
+        generation: { ...baseGeneration, image_tokens_per_image: 2_048 },
+      }),
+      responseLength: 'concise',
+    });
+    const gemini = estimateContextUsage({
+      messages: [{ role: 'user', content: 'Compare these.', images }],
+      draft: '',
+      model: model({
+        id: 'dk_alpha',
+        provider: 'gemini',
+        vision: true,
+        context_window: 1_048_576,
+        max_output_tokens: 65_536,
+        generation: { ...baseGeneration, image_tokens_per_image: 1_600 },
+      }),
+      responseLength: 'concise',
+    });
+    expect(gamma.estimatedInputTokens - gemini.estimatedInputTokens).toBe(3 * (2_048 - 1_600));
+  });
+
   it('estimates input usage, context limit and response budget without fake precision', () => {
     const usage = estimateContextUsage({
       messages: [{ role: 'user', content: 'hello ' + 'detail '.repeat(80) }],

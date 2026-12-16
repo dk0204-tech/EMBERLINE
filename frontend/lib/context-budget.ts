@@ -26,7 +26,9 @@ export const LENGTH_OUTPUT_TOKENS: Record<ResponseLength, number> = {
 };
 
 const MESSAGE_OVERHEAD_TOKENS = 8;
-const IMAGE_TOKENS = 1_600;
+// Generic conservative estimate for providers without a verified per-image
+// value (for example Gemini). Qwen 3.8 27B supplies 2,048 in model metadata.
+const DEFAULT_IMAGE_TOKENS = 1_600;
 const SYSTEM_RESERVE_TOKENS = 600;
 const PROVIDER_OVERHEAD_TOKENS = 32;
 const NOTICE_RESERVE_TOKENS = 96;
@@ -188,12 +190,15 @@ export function estimateContextUsage(input: {
     controls.lengthOutputs[responseLength] ||
     (local ? LOCAL_MODEL_LIMITS.maxNewTokens : Math.min(4_096, input.model?.max_output_tokens || 4_096));
   const safetyMarginTokens = Math.min(2_048, Math.max(256, Math.floor(contextWindow / 50)));
+  const imageTokens = local
+    ? 0
+    : input.model?.generation?.image_tokens_per_image ?? DEFAULT_IMAGE_TOKENS;
   let messageTokens = 0;
   for (const message of input.messages) {
     if (!message.content.trim() && !message.images?.length) continue;
     messageTokens +=
       estimateTextTokens(message.content ?? '') +
-      IMAGE_TOKENS * (message.images?.length ?? 0) +
+      imageTokens * (message.images?.length ?? 0) +
       MESSAGE_OVERHEAD_TOKENS;
   }
   if (input.draft.trim()) messageTokens += estimateTextTokens(input.draft) + MESSAGE_OVERHEAD_TOKENS;

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, FileText, ImagePlus, Mic, Paperclip, Square, X } from 'lucide-react';
 import GlassSurface from '@/components/ai/GlassSurface';
 import { AudioRecorder } from '@/components/audio/AudioRecorder';
-import { prepareImage } from '@/lib/image';
+import { MAX_CHAT_IMAGES, prepareImage } from '@/lib/image';
 import { formatContext, modelOptionLabel, modelSummary } from '@/lib/models';
 import { displayModelName } from '@/lib/model-identity';
 import {
@@ -163,12 +163,21 @@ export function Composer({
       if (fileRef.current) fileRef.current.value = '';
       return;
     }
+    if (images.length >= MAX_CHAT_IMAGES) {
+      setImageError(`You can attach at most ${MAX_CHAT_IMAGES} images per message.`);
+      if (fileRef.current) fileRef.current.value = '';
+      return;
+    }
     setBusyAttachment(true);
     setImageError(null);
     setVisionNotice(null);
     try {
       const prepared = await prepareImage(file);
-      setImages((current) => [...current.slice(0, 3), { mime: prepared.mime, data: prepared.data }]);
+      setImages((current) =>
+        current.length >= MAX_CHAT_IMAGES
+          ? current
+          : [...current, { mime: prepared.mime, data: prepared.data }],
+      );
       const active = models.find((item) => item.id === model);
       if (visionModel && !active?.vision) {
         // Show the incompatibility and an explicit switch action instead of

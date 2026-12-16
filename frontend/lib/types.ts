@@ -76,6 +76,8 @@ export interface GenerationMetadata {
   reasoning_supported: boolean;
   reasoning_control?: string | null;
   reasoning_format?: string | null;
+  include_reasoning?: boolean | null;
+  image_tokens_per_image?: number;
   context_window?: number;
   model_max_output_tokens?: number;
   max_profile_output_tokens?: number;

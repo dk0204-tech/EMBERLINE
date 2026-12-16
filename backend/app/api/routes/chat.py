@@ -22,6 +22,7 @@ from app.database.session import persistence_available, session_scope
 from app.providers.base import ChatTurn
 from app.providers.router import ModelRouter
 from app.runtime.adapters import prepare_chat
+from app.runtime.capabilities import MAX_IMAGES_PER_REQUEST
 from app.runtime.contracts import error_category_for
 from app.schemas.chat import ChatRequest, StopRequest
 from app.services.chat import (
@@ -100,6 +101,7 @@ async def _document_context(
                         extra_tokens=estimate_tokens(full_context),
                         system_text=base_system,
                         custom_instructions=custom_instructions,
+                        image_tokens=profile.image_tokens_per_image,
                     )
                 except AppError as exc:
                     if exc.code not in {"input_too_large", "context_budget_exceeded"}:
@@ -191,7 +193,7 @@ async def _store_attachments(
     saved: list[dict[str, object]] = []
     if not storage.configured:
         return saved
-    for image in turn.images[:4]:
+    for image in turn.images[:MAX_IMAGES_PER_REQUEST]:
         try:
             raw = base64.b64decode(image.data, validate=True)
             mime, _, _ = inspect_image(raw)
@@ -277,6 +279,7 @@ async def chat_stream(
             extra_tokens=estimate_tokens(doc_context) if doc_context else 0,
             system_text=base_system,
             custom_instructions=custom_instructions,
+            image_tokens=profile.image_tokens_per_image,
         )
     except Exception:
         cancellations.discard(request_id)

@@ -1,4 +1,5 @@
 export const MAX_IMAGE_EDGE = 1600;
+export const MAX_CHAT_IMAGES = 3;
 
 export function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {

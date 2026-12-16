@@ -114,6 +114,8 @@ def test_context_metadata_accounts_for_system_custom_documents_output_and_images
     assert meta["original_estimated_input_tokens"] > meta["final_estimated_input_tokens"] or meta["dropped"] == 0
     assert meta["final_estimated_input_tokens"] <= 16_000 - 2_000
     assert "image" not in meta  # metadata is explicit above; no hidden image omission
+    assert meta["image_tokens_per_image"] == IMAGE_TOKENS
+    assert meta["estimated_image_input_tokens"] == IMAGE_TOKENS
     assert estimate_turn(turn) >= IMAGE_TOKENS
 
 
@@ -208,6 +210,8 @@ def test_qwen_and_gemini_profiles_are_model_specific(
     )
     assert qwen.reasoning_effort == effort
     assert qwen.reasoning_format == "hidden"
+    assert qwen.include_reasoning is None
+    assert qwen.image_tokens_per_image == 2_048
     assert qwen.max_tokens_field == "max_completion_tokens"
     assert qwen.max_output_tokens == max_output
     assert qwen.context_window == 131_072
@@ -224,6 +228,8 @@ def test_qwen_and_gemini_profiles_are_model_specific(
     assert gemini.thinking_level == level
     assert gemini.supports_temperature is False
     assert gemini.supports_top_p is False
+    assert gemini.include_reasoning is None
+    assert gemini.image_tokens_per_image == 1_600
     assert gemini.max_output_tokens == max_output
     assert gemini.context_window == 1_048_576
 
@@ -240,6 +246,8 @@ def test_gpt_oss_profiles_never_send_none_effort() -> None:
             mode=mode,
         )
         values[mode] = profile.reasoning_effort
+        assert profile.include_reasoning is False
+        assert profile.reasoning_format is None
     assert values == {"fast": "low", "balanced": "medium", "deep": "high"}
     assert resolve_generation_profile("dk_delta", "browser-local", "onnx-community/Qwen2.5-0.5B-Instruct").max_output_tokens == 256
 
@@ -263,6 +271,7 @@ def test_groq_payload_uses_documented_reasoning_and_completion_tokens() -> None:
     )
     assert body["reasoning_effort"] == "high"
     assert body["reasoning_format"] == "hidden"
+    assert "include_reasoning" not in body
     assert body["max_completion_tokens"] == 8_192
     assert "max_tokens" not in body
     fast = resolve_generation_profile(
@@ -278,6 +287,8 @@ def test_groq_payload_uses_documented_reasoning_and_completion_tokens() -> None:
         [ChatTurn(role="user", content="Hi")], "qwen/qwen3.8-27b", None, fast
     )
     assert fast_body["reasoning_effort"] == "none"
+    assert fast_body["reasoning_format"] == "hidden"
+    assert "include_reasoning" not in fast_body
     assert fast_body["max_completion_tokens"] == 1_024
 
 
@@ -348,7 +359,8 @@ async def test_groq_reports_length_finish_reason() -> None:
         return httpx.Response(
             200,
             text=(
-                'data: {"choices":[{"delta":{"content":"partial"},'
+                'data: {"choices":[{"delta":{"reasoning":"secret thought",'
+                '"reasoning_content":"other secret","content":"partial"},'
                 '"finish_reason":"length"}]}\n\n'
             ),
         )
@@ -376,9 +388,11 @@ async def test_groq_reports_length_finish_reason() -> None:
     ):
         parts.append(delta)
     assert "".join(parts) == "partial"
+    assert "secret" not in "".join(parts)
     assert finishes == ["length"]
     assert seen["reasoning_effort"] == "high"
-    assert seen["reasoning_format"] == "hidden"
+    assert seen["include_reasoning"] is False
+    assert "reasoning_format" not in seen
     assert seen["max_completion_tokens"] == 8_192
     assert "max_tokens" not in seen
 

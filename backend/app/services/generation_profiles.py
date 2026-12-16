@@ -6,12 +6,15 @@ resolved ``GenerationProfile`` and never hard-code one global payload.
 
 Official documentation checked for this phase:
 - Groq Qwen 3.8 27B: 131,072 context, 16,384 max output, reasoning_effort
-  none/default/low/medium/high, hidden reasoning format.
+  none/default/low/medium/high, reasoning_format=hidden, and 2,048 input
+  tokens per image for vision.
 - Groq GPT-OSS 120B: 131,072 context, 65,536 max output, reasoning_effort
-  low/medium/high.
+  low/medium/high, include_reasoning=false. GPT-OSS does not support
+  reasoning_format, so that field must be absent.
 - Gemini 3.8 Flash: 1,048,576 input context, 65,536 max output, thinking
   levels LOW/MEDIUM/HIGH; temperature and topP are ignored by the model and
-  must not be sent.
+  must not be sent. Its image estimate stays at the conservative generic
+  1,600 tokens; Groq's Qwen image accounting is not applied to Gemini.
 - Browser-local dk_delta: 4,096 context, 256 output tokens, lightweight only.
 """
 
@@ -41,6 +44,9 @@ KNOWN_LIMITS: dict[str, dict[str, object]] = {
         "model_max_output_tokens": 65_536,
         "response_budget_cap": 8_192,
         "reasoning_control": "thinking_level",
+        "reasoning_format": None,
+        "include_reasoning": None,
+        "image_tokens_per_image": 1_600,
         "supported_modes": RESPONSE_MODES,
         "supported_lengths": RESPONSE_LENGTHS,
     },
@@ -51,6 +57,9 @@ KNOWN_LIMITS: dict[str, dict[str, object]] = {
         "model_max_output_tokens": 65_536,
         "response_budget_cap": 8_192,
         "reasoning_control": "reasoning_effort",
+        "reasoning_format": None,
+        "include_reasoning": False,
+        "image_tokens_per_image": 0,
         "supported_modes": RESPONSE_MODES,
         "supported_lengths": RESPONSE_LENGTHS,
     },
@@ -61,6 +70,9 @@ KNOWN_LIMITS: dict[str, dict[str, object]] = {
         "model_max_output_tokens": 16_384,
         "response_budget_cap": 8_192,
         "reasoning_control": "reasoning_effort",
+        "reasoning_format": "hidden",
+        "include_reasoning": None,
+        "image_tokens_per_image": 2_048,
         "supported_modes": RESPONSE_MODES,
         "supported_lengths": RESPONSE_LENGTHS,
     },
@@ -71,6 +83,9 @@ KNOWN_LIMITS: dict[str, dict[str, object]] = {
         "model_max_output_tokens": 256,
         "response_budget_cap": 256,
         "reasoning_control": None,
+        "reasoning_format": None,
+        "include_reasoning": None,
+        "image_tokens_per_image": 0,
         "supported_modes": (),
         "supported_lengths": ("concise",),
     },
@@ -94,6 +109,8 @@ class GenerationProfile:
     reasoning_effort: str | None
     thinking_level: str | None
     reasoning_format: str | None
+    include_reasoning: bool | None
+    image_tokens_per_image: int
     temperature: float | None
     top_p: float | None
     supports_temperature: bool
@@ -162,7 +179,9 @@ def generation_metadata(
             },
             "reasoning_supported": bool(known["reasoning_control"]),
             "reasoning_control": known["reasoning_control"],
-            "reasoning_format": "hidden" if provider == "groq" else None,
+            "reasoning_format": known["reasoning_format"],
+            "include_reasoning": known["include_reasoning"],
+            "image_tokens_per_image": int(known["image_tokens_per_image"]),
             "context_window": int(known["context_window"]),
             "model_max_output_tokens": int(known["model_max_output_tokens"]),
             "max_profile_output_tokens": int(known["response_budget_cap"]),
@@ -196,6 +215,8 @@ def generation_metadata(
         "reasoning_supported": False,
         "reasoning_control": None,
         "reasoning_format": None,
+        "include_reasoning": None,
+        "image_tokens_per_image": 1_600,
         "context_window": context,
         "model_max_output_tokens": model_max,
         "max_profile_output_tokens": cap,
@@ -239,6 +260,8 @@ def resolve_generation_profile(
             reasoning_effort=None,
             thinking_level=None,
             reasoning_format=None,
+            include_reasoning=None,
+            image_tokens_per_image=0,
             temperature=None,
             top_p=None,
             supports_temperature=False,
@@ -273,6 +296,10 @@ def resolve_generation_profile(
                 reasoning_effort=None,
                 thinking_level=thinking,
                 reasoning_format=None,
+                include_reasoning=None,
+                # Gemini keeps the generic conservative image estimate; Groq's
+                # Qwen 2,048-token accounting is not verified for Gemini.
+                image_tokens_per_image=int(known["image_tokens_per_image"]),
                 # Gemini 3.6 Flash and newer ignores temperature/topP. Do not send them.
                 temperature=None,
                 top_p=None,
@@ -287,11 +314,18 @@ def resolve_generation_profile(
                 profile_id=f"{profile_identity}.gemini.thinking.v1.{selected_mode}.{selected_length}",
             )
         if known["reasoning_control"] == "reasoning_effort":
-            if model_id == "qwen/qwen3.8-27b":
+            is_qwen = model_id == "qwen/qwen3.8-27b"
+            if is_qwen:
                 effort = {"fast": "none", "balanced": "medium", "deep": "high"}[selected_mode]
+                reasoning_format = "hidden"
+                include_reasoning = None
             else:
                 # GPT-OSS documents low/medium/high only; never send 'none'.
+                # GPT-OSS does not support reasoning_format. Hide reasoning
+                # with include_reasoning=false instead.
                 effort = {"fast": "low", "balanced": "medium", "deep": "high"}[selected_mode]
+                reasoning_format = None
+                include_reasoning = False
             return GenerationProfile(
                 identity=profile_identity,
                 provider="groq",
@@ -301,7 +335,9 @@ def resolve_generation_profile(
                 reasoning_mode="instruct" if effort == "none" else "thinking",
                 reasoning_effort=effort,
                 thinking_level=None,
-                reasoning_format="hidden",
+                reasoning_format=reasoning_format,
+                include_reasoning=include_reasoning,
+                image_tokens_per_image=int(known["image_tokens_per_image"]),
                 temperature=0.7,
                 top_p=0.95,
                 supports_temperature=True,
@@ -334,6 +370,8 @@ def resolve_generation_profile(
         reasoning_effort=None,
         thinking_level=None,
         reasoning_format=None,
+        include_reasoning=None,
+        image_tokens_per_image=1_600,
         temperature=0.7 if supports_sampling else None,
         top_p=0.95 if supports_sampling else None,
         supports_temperature=supports_sampling,

@@ -78,8 +78,12 @@ class GroqProvider(ChatProvider):
             body["top_p"] = resolved.top_p
         if resolved.reasoning_effort:
             body["reasoning_effort"] = resolved.reasoning_effort
-        if resolved.reasoning_format:
-            # Groq hides raw reasoning traces from the response content.
+        # GPT-OSS uses include_reasoning=false and does not support
+        # reasoning_format. Qwen 3.8 27B uses reasoning_format=hidden. Keep the
+        # transports mutually exclusive so unsupported fields never appear.
+        if resolved.include_reasoning is not None:
+            body["include_reasoning"] = resolved.include_reasoning
+        elif resolved.reasoning_format:
             body["reasoning_format"] = resolved.reasoning_format
         return body
 
@@ -127,10 +131,13 @@ class GroqProvider(ChatProvider):
                     except json.JSONDecodeError:
                         continue
                     for choice in event.get("choices", []):
-                        delta = choice.get("delta", {}).get("content")
-                        if delta:
+                        # Only content is user-facing. Ignore any separate
+                        # reasoning/reasoning_content field even if a provider
+                        # returns it unexpectedly.
+                        content_delta = choice.get("delta", {}).get("content")
+                        if isinstance(content_delta, str) and content_delta:
                             emitted = True
-                            yield delta
+                            yield content_delta
                         reason = normalize_finish_reason(choice.get("finish_reason"))
                         if reason:
                             finish_reason = reason

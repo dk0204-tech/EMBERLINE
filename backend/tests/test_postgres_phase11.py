@@ -1110,7 +1110,7 @@ async def test_application_ownership_with_postgres_routes(pg_phase11, monkeypatc
             assert (
                 await client.post(
                     "/api/v1/forge/artifacts/" + artifact["id"] + "/promote",
-                    json={"approved_by": "B", "confirm": True},
+                    json={"approved_by": "Reviewer B", "confirm": True},
                 )
             ).status_code == 404
             b_project_memory = await client.post(

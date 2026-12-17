@@ -20,6 +20,7 @@ from app.storage.supabase import SupabaseStorage  # noqa: E402
 GET_SETTINGS_MODULES = [
     "app.api.routes.health",
     "app.api.routes.meta",
+    "app.api.routes.chat",
     "app.api.routes.documents",
     "app.api.routes.audio",
     "app.core.rate_limit",

@@ -108,16 +108,21 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     workflow_id UUID NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
     user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
     input TEXT NOT NULL DEFAULT '',
     output TEXT,
     error VARCHAR(400),
     cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
+    lease_owner VARCHAR(120),
+    lease_expires_at TIMESTAMPTZ,
+    attempt INTEGER NOT NULL DEFAULT 0,
     started_at TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ix_workflow_runs_user_created ON workflow_runs (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_workflow_runs_status_lease ON workflow_runs (status, lease_expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_workflow_runs_one_active ON workflow_runs (workflow_id) WHERE status IN ('queued', 'running');
 
 CREATE TABLE IF NOT EXISTS workflow_run_steps (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

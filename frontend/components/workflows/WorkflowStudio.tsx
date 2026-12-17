@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Play,
   Plus,
+  RotateCcw,
   Save,
   Square,
   Trash2,
@@ -289,6 +290,36 @@ export function WorkflowStudio() {
     try {
       const updated = await phase11Api.cancelWorkflowRun(run.id, token);
       setRun(updated);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
+  const retryRun = async () => {
+    if (!token || !run || ['queued', 'running', 'completed'].includes(run.status) || runBusy) return;
+    setRunBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await phase11Api.retryWorkflowRun(run.id, token);
+      setRun(updated);
+      setRuns((current) => [updated, ...current.filter((item) => item.id !== updated.id)].slice(0, 8));
+    } catch (err) {
+      setError(errorMessage(err));
+      setRunBusy(false);
+    }
+  };
+
+  const deleteRun = async () => {
+    if (!token || !run || ['queued', 'running'].includes(run.status)) return;
+    if (!window.confirm('Delete this recorded run and its inputs and step outputs? This cannot be undone.')) return;
+    setError(null);
+    try {
+      await phase11Api.deleteWorkflowRun(run.id, token);
+      setRuns((current) => current.filter((item) => item.id !== run.id));
+      setRun(null);
+      setRunBusy(false);
+      setMessage('Run deleted.');
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -598,19 +629,32 @@ export function WorkflowStudio() {
                   <div style={{ marginTop: '1.2rem' }} aria-live="polite">
                     <div className="ws-row between" style={{ marginBottom: '0.8rem' }}>
                       <strong style={{ fontSize: '0.82rem' }}>Run status</strong>
-                      <span className={`ws-badge ${run.status === 'completed' ? 'ok' : run.status === 'failed' ? 'warn' : 'hot'}`}>
+                      <span className={`ws-badge ${run.status === 'completed' ? 'ok' : ['failed', 'interrupted'].includes(run.status) ? 'warn' : 'hot'}`}>
                         {run.status}
-                        {run.cancel_requested && !['cancelled', 'completed', 'failed'].includes(run.status) ? ' · cancel requested' : ''}
+                        {(run.attempt ?? 0) > 1 ? ` · attempt ${run.attempt}` : ''}
+                        {run.cancel_requested && ['queued', 'running'].includes(run.status) ? ' · cancel requested' : ''}
                       </span>
                     </div>
                     {run.error ? <div className="ws-error" style={{ marginBottom: '0.8rem' }}>{run.error}</div> : null}
+                    {!['queued', 'running'].includes(run.status) ? (
+                      <div className="ws-row" style={{ marginBottom: '0.8rem' }}>
+                        {run.status !== 'completed' ? (
+                          <button type="button" className="ws-btn sm primary" onClick={() => void retryRun()} disabled={runBusy}>
+                            <RotateCcw size={12} /> {runBusy ? 'Retrying…' : 'Retry unfinished steps'}
+                          </button>
+                        ) : null}
+                        <button type="button" className="ws-btn sm danger" onClick={() => void deleteRun()} disabled={runBusy}>
+                          <Trash2 size={12} /> Delete run
+                        </button>
+                      </div>
+                    ) : null}
                     {run.steps.map((step) => (
                       <div key={step.id} className={`ws-timeline-step ${step.status === 'completed' ? 'done' : step.status === 'running' ? 'running' : step.status === 'failed' ? 'failed' : ''}`}>
                         <div className="ws-timeline-num">{step.position + 1}</div>
                         <div style={{ minWidth: 0 }}>
                           <div className="ws-row between">
                             <strong style={{ fontSize: '0.8rem' }}>{step.title}</strong>
-                            <span className="ws-faint">{step.status}{step.resolved_model ? ` · ${step.resolved_model}` : ''}</span>
+                            <span className="ws-faint">                          {step.status}{step.resolved_model ? ` · ${step.resolved_model}` : ''}{step.status === 'completed' ? ' · kept on retry' : ''}</span>
                           </div>
                           {step.model ? <p className="ws-faint">Requested: {selectedModelLabel(step.model)}</p> : null}
                           {step.output ? (
@@ -650,6 +694,11 @@ export function WorkflowStudio() {
                     </div>
                   </div>
                 ) : null}
+                <p className="ws-faint" style={{ marginTop: '0.8rem' }}>
+                  Retry resumes from the first unfinished step and keeps completed step outputs; it never repeats completed steps.
+                  Completed, failed, cancelled and interrupted runs are removed after the configured retention period (30 days by default).
+                  Active runs are never purged automatically. Select a terminal run to delete it now.
+                </p>
               </>
             )}
           </section>

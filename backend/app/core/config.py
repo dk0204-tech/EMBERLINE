@@ -125,6 +125,34 @@ class Settings(BaseSettings):
     # For sentence-transformers/all-MiniLM-L6-v2 the live-verified values are
     # revision 1110a243fdf4706b3f48f1d95db1a4f5529b4d41 and dimension 384;
     # an operator using that model must pin both explicitly.
+    # Phase 11 workflows: lease-based crash recovery and data retention.
+    # A live worker renews its lease; an expired lease lets another worker mark
+    # the run interrupted (never execute it twice). Terminal runs older than
+    # workflow_retention_days are purged by the periodic maintenance pass;
+    # active queued/running runs are never purged.
+    workflow_lease_seconds: int = Field(default=60, ge=1, le=3600)
+    workflow_queued_stale_seconds: int = Field(default=120, ge=1, le=86400)
+    workflow_retention_days: int = Field(default=30, ge=1, le=3650)
+    workflow_maintenance_interval_seconds: int = Field(default=300, ge=1, le=86400)
+    workflow_purge_batch_limit: int = Field(default=200, ge=1, le=1000)
+
+    # Phase 11.3 live web intelligence (server-side only). Tavily is the first
+    # provider. The key is never exposed to the frontend, logs or responses.
+    # No paid fallback, upgrade or automatic provider substitution exists.
+    tavily_api_key: str = ""
+    web_search_enabled: bool = False
+    web_search_default_mode: str = "manual"
+    web_search_max_results: int = Field(default=5, ge=1, le=20)
+    web_search_max_extracted_sources: int = Field(default=3, ge=1, le=10)
+    web_search_timeout_seconds: float = Field(default=20.0, ge=1.0, le=60.0)
+    web_search_max_queries_per_request: int = Field(default=3, ge=1, le=5)
+    web_search_max_content_tokens: int = Field(default=6000, ge=256, le=32000)
+    web_search_monthly_credit_limit: int = Field(default=1000, ge=1, le=100000)
+    web_search_rate_limit_per_minute: int = Field(default=10, ge=1, le=120)
+    web_search_cache_ttl_seconds: int = Field(default=300, ge=0, le=3600)
+    web_search_max_extracted_chars: int = Field(default=12000, ge=500, le=50000)
+    web_search_base_url: str = "https://api.tavily.com"
+
     embedding_model_id: str = ""
     embedding_revision: str = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
     embedding_dimensions: int | None = None
@@ -168,6 +196,39 @@ class Settings(BaseSettings):
     @property
     def hf_audio_configured(self) -> bool:
         return bool(self.hf_token and self.hf_audio_allowed_models_list)
+
+    @property
+    def web_search_key_configured(self) -> bool:
+        return bool(str(self.tavily_api_key or "").strip())
+
+    @property
+    def web_search_configured(self) -> bool:
+        """Web search is usable only when enabled and a server key exists."""
+        return bool(self.web_search_enabled and self.web_search_key_configured)
+
+    def web_search_status(self) -> dict[str, object]:
+        """Public, secret-free web search configuration state."""
+        default_mode = str(self.web_search_default_mode or "manual").strip().lower()
+        if default_mode not in {"off", "manual", "automatic"}:
+            default_mode = "manual"
+        return {
+            "enabled": bool(self.web_search_enabled),
+            "configured": self.web_search_key_configured,
+            "available": self.web_search_configured,
+            "provider": "tavily",
+            "default_mode": default_mode,
+            "max_results": int(self.web_search_max_results),
+            "max_extracted_sources": int(self.web_search_max_extracted_sources),
+            "timeout_seconds": float(self.web_search_timeout_seconds),
+            "max_queries_per_request": int(self.web_search_max_queries_per_request),
+            "max_content_tokens": int(self.web_search_max_content_tokens),
+            "monthly_credit_limit": int(self.web_search_monthly_credit_limit),
+            "freshness_options": ["any", "day", "week", "month", "year", "custom"],
+            "depths": ["quick", "standard", "deep"],
+            "modes": ["off", "manual", "automatic"],
+            "free_tier": True,
+            "paid_fallback": False,
+        }
 
     @property
     def audio_configured(self) -> bool:

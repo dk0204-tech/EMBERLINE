@@ -1351,6 +1351,9 @@ export function ForgeWorkspace({ initialTab }: { initialTab?: string }) {
 
           <section className="ws-card">
             <div className="ws-card-head"><h2>Registered artifacts</h2><span className="ws-badge">{artifacts.length}</span></div>
+            <div className="ws-note" style={{ marginBottom: '0.8rem' }}>
+              Statuses stay separate: <strong>REGISTERED</strong> (metadata only), <strong>VALIDATED</strong> (validation state), <strong>EVALUATED</strong> (evaluation results), <strong>PROMOTED</strong> (metadata release only), and <strong>RUNTIME VERIFIED</strong> (not implemented and never claimed). Promotion never makes a candidate executable, never downloads weights and never replaces curated models automatically.
+            </div>
             {artifacts.length === 0 ? (
               <div className="ws-empty">
                 <h3>No artifacts registered</h3>
@@ -1438,7 +1441,8 @@ export function ForgeWorkspace({ initialTab }: { initialTab?: string }) {
             Releases list promoted and rolled-back candidates only. Production curated identities
             (dk_alpha, dk_beta, dk_gamma, dk_delta) are never replaced automatically. A candidate is
             promoted only after all eight gates pass and a human explicitly approves it; rollback is
-            always available for a promoted artifact.
+            always available for a promoted artifact. Promotion is a metadata release: it is not an
+            executable deployment and does not claim RUNTIME VERIFIED status.
           </div>
           {artifacts.filter((artifact) => artifact.release_state !== 'registered').length === 0 ? (
             <div className="ws-card">

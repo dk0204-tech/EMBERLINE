@@ -153,6 +153,8 @@ export interface WorkflowRun {
   output: string | null;
   error: string | null;
   cancel_requested: boolean;
+  attempt?: number;
+  retryable?: boolean;
   steps: WorkflowRunStep[];
   created_at: string | null;
   started_at: string | null;

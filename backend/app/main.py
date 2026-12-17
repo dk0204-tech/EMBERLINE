@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
 from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
@@ -38,9 +40,24 @@ from app.providers.images import ImageProvider
 from app.providers.router import ModelRouter
 from app.services.local_catalogue import LocalModelCatalogue
 from app.services.model_hub import ModelHubService
+from app.services import workflows as workflow_service
 from app.storage.supabase import SupabaseStorage
 
+logger = logging.getLogger("emberline.main")
 configure_logging()
+
+
+async def _workflow_maintenance_loop() -> None:
+    """Periodically recover stale workflow leases and purge expired runs."""
+    while True:
+        try:
+            await workflow_service.run_workflow_maintenance_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - keep the loop alive
+            logger.warning("workflow_maintenance_loop_failed error=%s", type(exc).__name__)
+        interval = max(1, get_settings().workflow_maintenance_interval_seconds)
+        await asyncio.sleep(interval)
 
 
 @asynccontextmanager
@@ -55,7 +72,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Validate allowlisted Hugging Face models once at startup. This is
     # fail-soft: discovery errors never stop the service from booting.
     await app.state.router.ensure_huggingface_catalog()
+    maintenance_task: asyncio.Task[None] | None = None
+    if settings.database_configured:
+        maintenance_task = asyncio.create_task(_workflow_maintenance_loop())
     yield
+    if maintenance_task is not None:
+        maintenance_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await maintenance_task
     await app.state.router.close()
     await app.state.images.aclose()
     await app.state.audio.aclose()

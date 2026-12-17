@@ -925,6 +925,8 @@ async def test_forge_experiment_evaluation_registry_promotion_and_rollback(db_cl
     )
     assert promoted.status_code == 200
     assert promoted.json()["release_state"] == "promoted"
+    assert promoted.json()["runtime_verified"] is False
+    assert "does not prove runtime" in promoted.json()["runtime_verification_note"]
     assert promoted.json()["promoted_by"] == "Alex"
     assert promoted.json()["release_history"][-1]["action"] == "promoted"
 
@@ -944,6 +946,7 @@ async def test_forge_experiment_evaluation_registry_promotion_and_rollback(db_cl
     )
     assert rolled.status_code == 200
     assert rolled.json()["release_state"] == "rolled_back"
+    assert rolled.json()["runtime_verified"] is False
     assert rolled.json()["release_history"][-1]["action"] == "rolled_back"
 
     overview = await client.get("/api/v1/forge/overview")

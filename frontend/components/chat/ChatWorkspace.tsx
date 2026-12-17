@@ -63,6 +63,7 @@ import {
   type TaskId,
 } from '@/lib/orchestration';
 import { detectDeviceCapabilities, type DeviceCapabilities } from '@/lib/local-inference/device';
+import type { WebSearchRequestOptions } from '@/hooks/useChat';
 
 function mapRemoteMessages(
   messages: {
@@ -70,7 +71,21 @@ function mapRemoteMessages(
     role: string;
     content: string;
     model?: string | null;
-    attachments?: { mime?: string; url?: string; path?: string }[] | null;
+    attachments?: {
+      type?: string;
+      mime?: string;
+      url?: string;
+      path?: string;
+      id?: string;
+      title?: string;
+      domain?: string;
+      published_date?: string | null;
+      retrieved_at?: string | null;
+      description?: string;
+      relevance?: number | null;
+      used?: boolean;
+      excluded_reason?: string | null;
+    }[] | null;
     created_at?: string;
   }[],
 ): ChatMessageType[] {
@@ -80,8 +95,22 @@ function mapRemoteMessages(
     content: message.content,
     model: message.model ?? undefined,
     images: (message.attachments ?? [])
-      .filter((item) => item.url && item.mime)
+      .filter((item) => item.type !== 'web_source' && item.url && item.mime)
       .map((item) => ({ mime: item.mime as string, data: '', url: item.url, path: item.path })),
+    webSources: (message.attachments ?? [])
+      .filter((item) => item.type === 'web_source' && item.url)
+      .map((item) => ({
+        id: item.id ?? item.url ?? '',
+        title: item.title ?? item.domain ?? 'Source',
+        url: item.url as string,
+        domain: item.domain ?? '',
+        published_date: item.published_date ?? null,
+        retrieved_at: item.retrieved_at ?? null,
+        description: item.description ?? '',
+        relevance: item.relevance ?? null,
+        used: item.used ?? true,
+        excluded_reason: item.excluded_reason ?? null,
+      })),
     createdAt: message.created_at ? Date.parse(message.created_at) : Date.now(),
   }));
 }
@@ -396,6 +425,25 @@ export function ChatWorkspace() {
     [activeId, loadRemoteList, model, refreshGuest, remoteHistory],
   );
 
+  const webSearchOptions = useMemo<WebSearchRequestOptions>(
+    () => ({
+      enabled: settings.webSearchEnabled,
+      mode: settings.webSearchMode,
+      freshness: settings.webSearchFreshness,
+      depth: settings.webSearchDepth,
+      startDate: settings.webSearchStartDate || null,
+      endDate: settings.webSearchEndDate || null,
+    }),
+    [
+      settings.webSearchEnabled,
+      settings.webSearchMode,
+      settings.webSearchFreshness,
+      settings.webSearchDepth,
+      settings.webSearchStartDate,
+      settings.webSearchEndDate,
+    ],
+  );
+
   const chat = useChat({
     model,
     conversationId: activeId,
@@ -403,6 +451,7 @@ export function ChatWorkspace() {
     allowFallback: settings.allowFallback,
     responseMode: settings.responseMode,
     responseLength: settings.responseLength,
+    webSearch: webSearchOptions,
     projectId,
     useMemory: true,
     onExchange: handleExchange,
@@ -980,6 +1029,32 @@ export function ChatWorkspace() {
             responseLength={settings.responseLength}
             onResponseModeChange={(mode) => update({ responseMode: mode })}
             onResponseLengthChange={(length) => update({ responseLength: length })}
+            webSearch={{
+              available: Boolean(config?.web_search?.available),
+              configured: Boolean(config?.web_search?.configured),
+              enabled: settings.webSearchEnabled,
+              mode: settings.webSearchMode,
+              freshness: settings.webSearchFreshness,
+              depth: settings.webSearchDepth,
+              startDate: settings.webSearchStartDate,
+              endDate: settings.webSearchEndDate,
+              onToggle: (enabled) =>
+                update({
+                  webSearchEnabled: enabled,
+                  ...(enabled && settings.webSearchMode === 'off'
+                    ? { webSearchMode: 'manual' as const }
+                    : {}),
+                }),
+              onModeChange: (mode) =>
+                update({
+                  webSearchMode: mode,
+                  ...(mode === 'off' ? { webSearchEnabled: false } : {}),
+                }),
+              onFreshnessChange: (freshness) => update({ webSearchFreshness: freshness }),
+              onDepthChange: (depth) => update({ webSearchDepth: depth }),
+              onStartDateChange: (value) => update({ webSearchStartDate: value }),
+              onEndDateChange: (value) => update({ webSearchEndDate: value }),
+            }}
             history={chat.messages}
             voice={{
               enabled: Boolean(transcriptionModel),

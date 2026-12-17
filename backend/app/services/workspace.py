@@ -201,6 +201,8 @@ def workflow_run_payload(row: WorkflowRun, steps: list[WorkflowRunStep]) -> dict
         "output": row.output,
         "error": row.error,
         "cancel_requested": bool(row.cancel_requested),
+        "attempt": int(row.attempt or 0),
+        "retryable": row.status in {"failed", "cancelled", "interrupted"},
         "steps": [run_step_payload(step) for step in steps],
         "created_at": iso(row.created_at),
         "started_at": iso(row.started_at),

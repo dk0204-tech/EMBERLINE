@@ -1,9 +1,12 @@
 export const brand = {
   name: 'Emberline',
   shortName: 'Emberline',
-  tagline: 'Intelligence, in warm light.',
+  creator: 'Puneeth Ram',
+  owner: 'Puneeth Ram',
+  tagline: 'Intelligence, without boundaries.',
+  brandLine: 'Intelligence, without boundaries.',
   description:
-    'A cinematic AI workspace for conversation, visual understanding, document intelligence and image creation.',
+    'An independent multimodal AI workspace that brings together multiple AI models, intelligent orchestration, web research, documents, audio, image generation and model-development tools.',
   productName: 'Emberline Studio',
   email: 'hello@emberline.example',
   social: '@emberline',

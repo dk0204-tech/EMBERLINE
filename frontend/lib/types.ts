@@ -2,6 +2,88 @@ export type Role = 'user' | 'assistant';
 
 export type ResponseMode = 'fast' | 'balanced' | 'deep';
 export type ResponseLength = 'concise' | 'standard' | 'detailed';
+export type WebSearchMode = 'off' | 'manual' | 'automatic';
+export type WebSearchFreshness = 'any' | 'day' | 'week' | 'month' | 'year' | 'custom';
+export type WebSearchDepth = 'quick' | 'standard' | 'deep';
+
+export interface WebSource {
+  id: string;
+  title: string;
+  url: string;
+  domain: string;
+  published_date?: string | null;
+  retrieved_at?: string | null;
+  description?: string;
+  relevance?: number | null;
+  used?: boolean;
+  excluded_reason?: string | null;
+  content_kind?: string;
+  truncated?: boolean;
+}
+
+export interface WebSearchSummary {
+  status?: string;
+  mode?: string;
+  depth?: string;
+  freshness?: string;
+  news?: boolean;
+  provider?: string;
+  queries?: string[];
+  sources_used?: number;
+  sources_total?: number;
+  excluded_sources?: { id?: string; title?: string; url?: string; reason?: string }[];
+  context_tokens?: number;
+  context_chars?: number;
+  usage?: Record<string, unknown>;
+  error_code?: string | null;
+  message?: string | null;
+  cancelled?: boolean;
+  configured?: boolean;
+  active?: boolean;
+  requested?: boolean;
+  reason?: string;
+  unavailable_reason?: string | null;
+}
+
+export interface WebSearchConfig {
+  enabled: boolean;
+  configured: boolean;
+  available: boolean;
+  provider: string;
+  default_mode: WebSearchMode;
+  max_results: number;
+  max_extracted_sources: number;
+  timeout_seconds: number;
+  max_queries_per_request: number;
+  max_content_tokens: number;
+  monthly_credit_limit: number;
+  freshness_options: WebSearchFreshness[];
+  depths: WebSearchDepth[];
+  modes: WebSearchMode[];
+  free_tier: boolean;
+  paid_fallback: boolean;
+}
+
+export interface WebContextResponse {
+  status: string;
+  mode: string;
+  depth: string;
+  freshness: string;
+  news: boolean;
+  provider: string;
+  model: string;
+  generation: string;
+  queries: string[];
+  sources: WebSource[];
+  excluded_sources: { id?: string; title?: string; url?: string; reason?: string }[];
+  context_text: string;
+  context_tokens: number;
+  context_chars: number;
+  usage: Record<string, unknown>;
+  error_code?: string | null;
+  message?: string | null;
+  limitation?: string | null;
+}
 
 export interface ImageAttachment {
   mime: string;
@@ -27,6 +109,9 @@ export interface ChatMessage {
   task?: string;
   durationMs?: number;
   sources?: SourceRef[];
+  webSources?: WebSource[];
+  webSearch?: WebSearchSummary | null;
+  researchStage?: string;
   createdAt: number;
   error?: string;
   incomplete?: boolean;
@@ -48,10 +133,20 @@ export interface ConversationDetail extends ConversationSummary {
 }
 
 export interface RemoteAttachment {
+  type?: string;
   mime?: string;
   path?: string;
   url?: string;
   document_id?: string;
+  id?: string;
+  title?: string;
+  domain?: string;
+  published_date?: string | null;
+  retrieved_at?: string | null;
+  description?: string;
+  relevance?: number | null;
+  used?: boolean;
+  excluded_reason?: string | null;
 }
 
 export interface RemoteMessage {
@@ -202,6 +297,15 @@ export interface PublicConfig {
   ocr_enabled: boolean;
   max_upload_mb: number;
   max_pdf_pages: number;
+  web_search?: WebSearchConfig;
+  product?: {
+    name: string;
+    creator: string;
+    owner: string;
+    description: string;
+    tagline: string;
+    core_capabilities?: string[];
+  };
 }
 
 export interface OcrPage {

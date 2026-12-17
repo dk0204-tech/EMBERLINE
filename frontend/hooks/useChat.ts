@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, streamChat } from '@/lib/api';
 import { newId } from '@/lib/guest-store';
+import { assessLocalDisclosure } from '@/lib/confidentiality';
 import { estimateTextTokens } from '@/lib/context-budget';
 import {
   LOCAL_MODEL_LIMITS,
@@ -22,7 +23,21 @@ import type {
   ResponseLength,
   ResponseMode,
   SourceRef,
+  WebSearchDepth,
+  WebSearchFreshness,
+  WebSearchMode,
+  WebSearchSummary,
+  WebSource,
 } from '@/lib/types';
+
+export interface WebSearchRequestOptions {
+  enabled: boolean;
+  mode: WebSearchMode;
+  freshness: WebSearchFreshness;
+  depth: WebSearchDepth;
+  startDate?: string | null;
+  endDate?: string | null;
+}
 
 interface UseChatOptions {
   model: string | null;
@@ -31,6 +46,7 @@ interface UseChatOptions {
   allowFallback?: boolean;
   responseMode?: ResponseMode;
   responseLength?: ResponseLength;
+  webSearch?: WebSearchRequestOptions;
   projectId?: string | null;
   useMemory?: boolean;
   onExchange?: (
@@ -47,6 +63,7 @@ export function useChat({
   allowFallback,
   responseMode = 'balanced',
   responseLength = 'standard',
+  webSearch,
   projectId = null,
   useMemory = true,
   onExchange,
@@ -129,6 +146,8 @@ export function useChat({
       let finalModel: string | undefined;
       let finalProvider: string | undefined;
       let finalSources: SourceRef[] | undefined;
+      let finalWebSources: WebSource[] | undefined;
+      let finalWebSearch: WebSearchSummary | null | undefined;
       let finalIncomplete = false;
       let finalCompletionStatus: string | undefined;
       let finalFinishReason: string | null | undefined;
@@ -152,6 +171,30 @@ export function useChat({
           setStreaming(false);
           return;
         }
+        const latestLocalMessage = [...history].reverse().find((item) => item.content.trim());
+        const disclosure = assessLocalDisclosure(latestLocalMessage?.content ?? '');
+        if (disclosure.refused) {
+          // Local model has no server secrets, but the same refusal behavior
+          // applies; no worker or network request is made.
+          const refusal = disclosure.message ?? '';
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === assistantId
+                ? {
+                    ...item,
+                    content: refusal,
+                    model: localSpec.displayName,
+                    provider: LOCAL_MODEL_PROVIDER,
+                    completionStatus: 'completed',
+                    finishReason: 'stop',
+                    createdAt: Date.now(),
+                  }
+                : item,
+            ),
+          );
+          setStreaming(false);
+          return;
+        }
         if (documentIds.length > 0) {
           setWarning(
             'dk_delta is a lightweight local model without document retrieval. Document text was not sent to it.',
@@ -169,24 +212,172 @@ export function useChat({
           setStreaming(false);
           return;
         }
+        // Optional web research for dk_delta: the backend retrieves real
+        // evidence text, but final generation stays in this browser.
+        let localWebContext: string | undefined;
+        let localWebSources: WebSource[] | undefined;
+        let localWebSummary: WebSearchSummary | null = null;
+        const localWebMode: 'manual' | 'automatic' | null =
+          webSearch && webSearch.mode !== 'off'
+            ? webSearch.mode === 'automatic'
+              ? 'automatic'
+              : webSearch.enabled
+                ? 'manual'
+                : null
+            : null;
+        if (localWebMode && latestLocalMessage) {
+          const setStage = (stage: string) => {
+            if (runRef.current !== runId) return;
+            setMessages((current) =>
+              current.map((item) =>
+                item.id === assistantId ? { ...item, researchStage: stage } : item,
+              ),
+            );
+          };
+          setStage('searching_web');
+          try {
+            const webResponse = await api.webContext(
+              {
+                query: latestLocalMessage.content.trim(),
+                mode: localWebMode,
+                freshness: webSearch?.freshness ?? 'any',
+                depth: webSearch?.depth ?? 'standard',
+                start_date: webSearch?.startDate || null,
+                end_date: webSearch?.endDate || null,
+                request_id: requestId,
+              },
+              token,
+              controller.signal,
+            );
+            if (runRef.current !== runId) return;
+            if (webResponse.status === 'refused') {
+              const refusal = webResponse.message || 'Confidential request refused.';
+              setMessages((current) =>
+                current.map((item) =>
+                  item.id === assistantId
+                    ? {
+                        ...item,
+                        content: refusal,
+                        model: localSpec.displayName,
+                        provider: LOCAL_MODEL_PROVIDER,
+                        completionStatus: 'completed',
+                        finishReason: 'stop',
+                        createdAt: Date.now(),
+                      }
+                    : item,
+                ),
+              );
+              setStreaming(false);
+              return;
+            }
+            localWebSummary = {
+              status: webResponse.status,
+              mode: webResponse.mode,
+              depth: webResponse.depth,
+              freshness: webResponse.freshness,
+              news: webResponse.news,
+              provider: webResponse.provider,
+              queries: webResponse.queries,
+              sources_used: webResponse.sources.filter((source) => source.used !== false).length,
+              sources_total: webResponse.sources.length,
+              excluded_sources: webResponse.excluded_sources,
+              context_tokens: webResponse.context_tokens,
+              context_chars: webResponse.context_chars,
+              usage: webResponse.usage,
+              error_code: webResponse.error_code,
+              message: webResponse.message,
+            };
+            localWebSources = webResponse.sources;
+            if (webResponse.status === 'ok' && webResponse.context_text) {
+              localWebContext = webResponse.context_text;
+            } else if (webResponse.status !== 'not_needed' && webResponse.status !== 'off') {
+              appendWarning(
+                webResponse.limitation ||
+                  webResponse.message ||
+                  'Web search did not provide usable sources. The local model answers from its existing knowledge only.',
+              );
+            }
+            setStage('preparing_context');
+            if (runRef.current === runId) {
+              setMessages((current) =>
+                current.map((item) =>
+                  item.id === assistantId
+                    ? { ...item, webSources: localWebSources, webSearch: localWebSummary }
+                    : item,
+                ),
+              );
+            }
+          } catch (cause) {
+            if (controller.signal.aborted) {
+              if (runRef.current === runId) setStreaming(false);
+              return;
+            }
+            appendWarning(
+              (cause as Error).message ||
+                'Web search failed. The local model answers from its existing knowledge only.',
+            );
+          }
+        }
         let localMessages;
         try {
-          localMessages = buildLocalMessages(history);
+          localMessages = buildLocalMessages(history, undefined, localWebContext);
         } catch (cause) {
-          const message =
-            cause instanceof LocalContextLimitError
-              ? cause.message
-              : 'The local model input could not be prepared.';
-          setError(message);
-          setMessages((current) =>
-            current.map((item) =>
-              item.id === assistantId ? { ...item, error: message } : item,
-            ),
-          );
-          setStreaming(false);
-          return;
+          if (cause instanceof LocalContextLimitError && localWebContext) {
+            // Honest limitation: the retrieved web context did not fit the
+            // small local budget. Retry without it; never switch to hosted.
+            localWebContext = undefined;
+            appendWarning(
+              "The retrieved web context did not fit dk_delta's 6,000-character input budget. The local model answered from its existing knowledge only.",
+            );
+            localWebSources = localWebSources?.map((source) => ({
+              ...source,
+              used: false,
+              excluded_reason: 'context_budget',
+            }));
+            localWebSummary = localWebSummary
+              ? { ...localWebSummary, status: 'context_too_large' }
+              : localWebSummary;
+            if (runRef.current === runId) {
+              setMessages((current) =>
+                current.map((item) =>
+                  item.id === assistantId
+                    ? { ...item, webSources: localWebSources, webSearch: localWebSummary }
+                    : item,
+                ),
+              );
+            }
+            try {
+              localMessages = buildLocalMessages(history);
+            } catch (retryCause) {
+              const message =
+                retryCause instanceof LocalContextLimitError
+                  ? retryCause.message
+                  : 'The local model input could not be prepared.';
+              setError(message);
+              setMessages((current) =>
+                current.map((item) =>
+                  item.id === assistantId ? { ...item, error: message } : item,
+                ),
+              );
+              setStreaming(false);
+              return;
+            }
+          } else {
+            const message =
+              cause instanceof LocalContextLimitError
+                ? cause.message
+                : 'The local model input could not be prepared.';
+            setError(message);
+            setMessages((current) =>
+              current.map((item) =>
+                item.id === assistantId ? { ...item, error: message } : item,
+              ),
+            );
+            setStreaming(false);
+            return;
+          }
         }
-        const latestLocal = [...history].reverse().find((item) => item.content.trim());
+        const latestLocal = latestLocalMessage;
         if (
           latestLocal &&
           estimateTextTokens(latestLocal.content.trim()) +
@@ -210,6 +401,13 @@ export function useChat({
         if (includedTurns < nonEmptyHistory) {
           appendWarning(
             `Earlier messages were omitted to fit dk_delta's limits (${LOCAL_MODEL_LIMITS.maxContextMessages} messages and ${LOCAL_MODEL_LIMITS.maxContextCharacters.toLocaleString()} characters). The current message was not changed.`,
+          );
+        }
+        if (localWebContext && runRef.current === runId) {
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === assistantId ? { ...item, researchStage: 'generating_answer' } : item,
+            ),
           );
         }
         const result = await streamLocalChat({
@@ -253,6 +451,8 @@ export function useChat({
         } else {
           finalText = result.text || finalText;
           done = true;
+          finalWebSources = localWebSources;
+          finalWebSearch = localWebSummary;
           setMessages((current) =>
             current.map((message) =>
               message.id === assistantId
@@ -261,6 +461,9 @@ export function useChat({
                     content: finalText,
                     model: finalModel,
                     provider: finalProvider,
+                    webSources: localWebSources,
+                    webSearch: localWebSummary,
+                    researchStage: localWebContext ? 'completed' : undefined,
                     createdAt: Date.now(),
                   }
                 : message,
@@ -281,6 +484,12 @@ export function useChat({
             allowFallback,
             responseMode,
             responseLength,
+            webSearch: Boolean(webSearch?.enabled),
+            webSearchMode: webSearch?.mode ?? null,
+            webSearchFreshness: webSearch?.freshness ?? 'any',
+            webSearchDepth: webSearch?.depth ?? 'standard',
+            webSearchStartDate: webSearch?.startDate || null,
+            webSearchEndDate: webSearch?.endDate || null,
             signal: controller.signal,
           },
           {
@@ -307,6 +516,15 @@ export function useChat({
                 appendWarning(
                   meta.context.notice ||
                     `Earlier messages were omitted to fit the model context (${meta.context.dropped} messages). The current message was not changed.`,
+                );
+              }
+              if (meta.web_search && runRef.current === runId) {
+                setMessages((current) =>
+                  current.map((message) =>
+                    message.id === assistantId
+                      ? { ...message, webSearch: meta.web_search ?? null }
+                      : message,
+                  ),
                 );
               }
               if (meta.provider && runRef.current === runId) {
@@ -358,12 +576,39 @@ export function useChat({
                 );
               }
             },
+            onResearch: (data) => {
+              if (runRef.current !== runId) return;
+              setMessages((current) =>
+                current.map((message) =>
+                  message.id === assistantId
+                    ? { ...message, researchStage: data.stage }
+                    : message,
+                ),
+              );
+            },
+            onWebSources: (sources, webSearchSummary) => {
+              finalWebSources = sources.length ? sources : undefined;
+              finalWebSearch = webSearchSummary;
+              if (runRef.current !== runId) return;
+              setMessages((current) =>
+                current.map((message) =>
+                  message.id === assistantId
+                    ? {
+                        ...message,
+                        webSources: finalWebSources,
+                        webSearch: webSearchSummary,
+                      }
+                    : message,
+                ),
+              );
+            },
             onWarning: (message) => {
               if (runRef.current === runId) appendWarning(message);
             },
             onDone: (data) => {
               done = true;
               finalText = data.text || finalText;
+              finalWebSearch = data.web_search ?? finalWebSearch;
               finalIncomplete = Boolean(data.incomplete);
               finalCompletionStatus = data.completion_status;
               finalFinishReason = data.finish_reason ?? null;
@@ -380,6 +625,9 @@ export function useChat({
                         providerModel: data.provider_model || message.providerModel,
                         durationMs: data.duration_ms,
                         sources: finalSources,
+                        webSources: finalWebSources,
+                        webSearch: finalWebSearch ?? null,
+                        researchStage: finalWebSearch ? 'completed' : message.researchStage,
                         incomplete: finalIncomplete,
                         completionStatus: finalCompletionStatus,
                         finishReason: finalFinishReason,
@@ -418,6 +666,8 @@ export function useChat({
             model: finalModel,
             provider: finalProvider,
             sources: finalSources,
+            webSources: finalWebSources,
+            webSearch: finalWebSearch ?? null,
             incomplete: finalIncomplete,
             completionStatus: finalCompletionStatus,
             finishReason: finalFinishReason,
@@ -440,6 +690,7 @@ export function useChat({
       responseMode,
       token,
       useMemory,
+      webSearch,
     ],
   );
 

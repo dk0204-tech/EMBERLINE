@@ -9,6 +9,7 @@ from app.auth.deps import AuthUser, user_if_present
 from app.core.config import get_settings
 from app.core.rate_limit import enforce_rate
 from app.providers.router import ModelRouter
+from app.services.product_identity import product_identity_payload
 from app.storage.supabase import SupabaseStorage
 
 router = APIRouter(tags=["meta"])
@@ -40,6 +41,9 @@ async def public_config() -> dict[str, object]:
         "max_upload_mb": settings.max_upload_mb,
         "max_pdf_pages": settings.max_pdf_pages,
         "privacy_url": "/privacy",
+        # Public, secret-free web search state. Never includes provider keys.
+        "web_search": settings.web_search_status(),
+        "product": product_identity_payload(),
     }
 
 

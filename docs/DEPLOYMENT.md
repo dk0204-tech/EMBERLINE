@@ -130,12 +130,18 @@ Audio reuses the existing provider keys; no separate audio key exists.
    | `SUPABASE_SERVICE_ROLE_KEY` | service role key (storage and account deletion) |
    | `SUPABASE_STORAGE_BUCKET` | `generated-images` |
    | `DATABASE_URL` | Supabase session pooler URI |
+   | `WORKFLOW_LEASE_SECONDS` | `60` (worker lease duration; renewed while the worker is alive) |
+   | `WORKFLOW_QUEUED_STALE_SECONDS` | `120` (unclaimed queued-run grace before it is marked `interrupted`) |
+   | `WORKFLOW_RETENTION_DAYS` | `30` (terminal workflow runs older than this are purged; active runs are never purged) |
+   | `WORKFLOW_MAINTENANCE_INTERVAL_SECONDS` | `300` (periodic recovery and retention pass in the API process) |
+   | `WORKFLOW_PURGE_BATCH_LIMIT` | `200` (maximum runs purged per pass) |
    | `ALLOW_PROVIDER_FALLBACK` | `false` unless labelled fallback is wanted |
    | `MAX_UPLOAD_MB` | `10` |
    | `MAX_PDF_PAGES` | `20` |
    | `ALLOW_GUEST` | `true` |
 
 5. Deploy. Render assigns `PORT`; the Docker command binds `0.0.0.0` and uses that port. Do not hardcode 8000.
+   Branch check: `render.yaml` sets `autoDeploy: true` with no branch override, so Render follows the repository default branch (`main`). Render blueprint deploys already configured for another branch must be checked in the Render dashboard. The dashboard is not accessible from this environment, so the live Render branch setting was not verified in Phase 11.2.
 6. Wait for the container to start. The image installs `tesseract-ocr` and `tesseract-ocr-eng`.
 7. Test:
 
@@ -164,6 +170,7 @@ Audio reuses the existing provider keys; no separate audio key exists.
 
    Do not add the service-role key or any model key to Vercel.
 4. Deploy. Then copy the production domain.
+   Branch check: there is no `vercel.json` in the repository, so the Vercel production branch is a dashboard setting. Confirm in Vercel → Project → Settings → Git that Production Branch is `main`; this dashboard was not accessible in Phase 11.2 and remains an external verification step.
 5. Return to Render and set `FRONTEND_ORIGINS` to that exact origin. Redeploy or restart the service. CORS is an allowlist; a mismatch produces browser CORS errors.
 6. In Supabase Authentication URL configuration, set the Site URL to the Vercel domain.
 
@@ -264,3 +271,28 @@ If Docker is not installed locally, Render builds the same Dockerfile.
 - If the Supabase public env vars are empty, the UI shows an explicit "Authentication is not configured" state. It does not fake sign-in.
 - Model Forge training is not deployed to Render or Vercel. It runs only on a separate external NVIDIA CUDA GPU host with Python 3.10–3.12, at least 8 GB VRAM (16 GB+ recommended), 16 GB RAM and 15 GB free disk. Follow `training/README.md`; install training requirements only in that isolated environment.
 - No training job starts automatically. The backend stores only metadata, dataset entries, run/evaluation records and artifact checksums; it never stores model binaries and never replaces `dk_alpha`, `dk_beta`, `dk_gamma` or `dk_delta` automatically.
+- Workflow retention is operator-configurable through `WORKFLOW_RETENTION_DAYS` (default 30 days). Terminal runs older than the policy are purged by the API maintenance loop; active `queued`/`running` runs are never purged automatically, and users can delete individual terminal runs. Lease recovery marks runs from disappeared workers `interrupted` and requires an explicit user retry. See `docs/SECURITY.md` and `docs/TESTING.md`.
+- Live authentication and authenticated browser QA require a dedicated Supabase test project; follow `docs/PHASE11_2_AUTH_QA.md`. Never use production user data or production credentials for QA.
+
+## 14. Phase 11.3 web intelligence, identity and confidentiality
+
+### Enable live web search (Tavily free tier)
+
+1. Create a Tavily account and an API key at https://app.tavily.com. The intended tier is the free plan (1,000 credits/month); Emberline has no paid fallback or automatic upgrade.
+2. In the **Render backend** environment (never Vercel and never `NEXT_PUBLIC_*`), set:
+   - `TAVILY_API_KEY=<your key>`
+   - `WEB_SEARCH_ENABLED=true`
+   - `WEB_SEARCH_DEFAULT_MODE=manual` (use `automatic` only if you explicitly want opt-in automatic search as the server default)
+   - Optional limits: `WEB_SEARCH_MAX_RESULTS=5`, `WEB_SEARCH_MAX_EXTRACTED_SOURCES=3`, `WEB_SEARCH_TIMEOUT_SECONDS=20`, `WEB_SEARCH_MAX_QUERIES_PER_REQUEST=3`, `WEB_SEARCH_MAX_CONTENT_TOKENS=6000`, `WEB_SEARCH_MONTHLY_CREDIT_LIMIT=1000`, `WEB_SEARCH_RATE_LIMIT_PER_MINUTE=10`, `WEB_SEARCH_CACHE_TTL_SECONDS=300`, `WEB_SEARCH_MAX_EXTRACTED_CHARS=12000`.
+3. Restart the backend service. Confirm `GET /api/v1/meta/public` reports `web_search.enabled: true`, `configured: true`, `available: true` and shows no key value.
+4. In `/chat`, select a hosted model (or `dk_delta`), turn on **Search Web**, run one manual query such as a current-news question, and verify: research stages appear, real source cards open in a new tab with domain and dates, `done` carries `web_search.status: ok`, and the answer cites retrieved sources. Verify a normal non-search question does not trigger search.
+5. Check Render logs for `web_search` failures without printing any key. Revoke and rotate the Tavily key from the same Render environment if leaked.
+
+### Rollback and safety
+
+- Set `WEB_SEARCH_ENABLED=false` to disable search immediately without removing the key. The composer shows the disabled state and no provider calls occur.
+- Leave `TAVILY_API_KEY` empty to run unconfigured; search controls are disabled with an explicit server-status message.
+- **No frontend configuration is needed or allowed** for Tavily. Do not add the key to Vercel.
+- Product identity (creator/owner Puneeth Ram, tagline "Intelligence, without boundaries.") is server-central in `backend/app/services/product_identity.py`; no deployment variable is required.
+- Confidentiality is enforced server-side; it cannot make the public GitHub source code secret. Make the repository private if source confidentiality is required.
+- **Limitations to record in production:** usage/credit counters and cache are process-local, so they reset on restart and are not shared across multiple Render instances. The `WEB_SEARCH_MONTHLY_CREDIT_LIMIT` is therefore not a hard billing guarantee across workers. Live Tavily access must be verified with a real key before you claim it works. See `docs/WEB_INTELLIGENCE.md` and `docs/CONFIDENTIALITY_AND_DISCLOSURE.md`.

@@ -728,15 +728,17 @@ async def test_rls_two_user_isolation_crud_and_cross_parent_denials(pg_phase11) 
             "a0000000-0000-4000-8000-000000000006",
             USER_A,
         )
+        # Use completed status for denied inserts so the one-active-run partial
+        # unique index cannot mask the intended RLS WITH CHECK rejection.
         await _assert_rls_denied(
             conn,
-            "INSERT INTO workflow_runs (workflow_id, user_id, status, input) VALUES ($1::uuid, $2::uuid, 'queued', 'bad')",
+            "INSERT INTO workflow_runs (workflow_id, user_id, status, input) VALUES ($1::uuid, $2::uuid, 'completed', 'bad')",
             "b0000000-0000-4000-8000-000000000006",
             USER_A,
         )
         await _assert_rls_denied(
             conn,
-            "INSERT INTO workflow_runs (workflow_id, user_id, status, input) VALUES ($1::uuid, $2::uuid, 'queued', 'bad')",
+            "INSERT INTO workflow_runs (workflow_id, user_id, status, input) VALUES ($1::uuid, $2::uuid, 'completed', 'bad')",
             "a0000000-0000-4000-8000-000000000006",
             USER_B,
         )

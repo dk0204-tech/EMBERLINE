@@ -1,8 +1,8 @@
 # Emberline
 
-**A cinematic multimodal AI workspace.** Conversation, image understanding, document intelligence and image creation in one warm, dark interface.
+**Intelligence, without boundaries.** An independent multimodal AI workspace created and owned by Puneeth Ram.
 
-Emberline uses real hosted inference through independent providers: xAI (Grok), Google Gemini, Groq and optionally Hugging Face Inference Providers. Answers stream from a real model, OCR runs on a real Tesseract engine, and Image Studio returns actual generated JPEGs. There are no simulated responses and no placeholder images.
+Emberline brings multiple AI models, multimodal capabilities, real-time web research and intelligent workflows into one workspace in a warm, dark interface. It uses real hosted inference through independent providers: xAI (Grok), Google Gemini, Groq and optionally Hugging Face Inference Providers. Answers stream from a real model, OCR runs on a real Tesseract engine, and Image Studio returns actual generated JPEGs. There are no simulated responses and no placeholder images.
 
 Curated model identities are `dk_alpha` (Gemini), `dk_beta` (Groq text), `dk_gamma` (Groq vision) and `dk_delta` (local browser Qwen). These are display aliases: provider requests still use the real configured provider model IDs, legacy stored IDs keep resolving, and discovered Hugging Face or installed local models are not renamed. See [EMBERLINE_PHASE_10_REPORT.md](EMBERLINE_PHASE_10_REPORT.md).
 
@@ -100,6 +100,10 @@ The detail view also shows a lifecycle state: `DISCOVERED`, `HOSTED_READY`, `LOC
 ### Audio
 
 Audio has its own domain at `backend/app/audio/` and its own routes under `/api/v1/audio`. It is never routed through `ChatProvider` or the chat-completions endpoint. The `/audio` page transcribes recordings, generates speech with documented voices, and lists only audio models Emberline can actually execute or attest. Microphone capture needs an explicit click, shows a recording indicator, and transmits only when you press Transcribe. Audio bytes are processed in memory and are not stored; a transcript is saved only when you opt in while signed in. See [EMBERLINE_PHASE_9_REPORT.md](EMBERLINE_PHASE_9_REPORT.md).
+
+### Live web research, identity and confidentiality (Phase 11.3)
+
+Optional server-controlled live web research uses Tavily search and extraction, with no provider-generated answers and no paid fallback. Search modes are `off`, `manual` and opt-in `automatic`; the composer has a Search Web toggle, freshness, depth and custom date controls. Real source cards show title, domain, URL, published and retrieved dates, description and relevance. `dk_delta` retrieves web context through `POST /api/v1/chat/web-context` as text but still generates in the browser. Product identity (creator/owner Puneeth Ram, tagline "Intelligence, without boundaries.") is centralized and tested. Confidentiality is enforced server-side before model or search calls, with a matching local policy. See [docs/WEB_INTELLIGENCE.md](docs/WEB_INTELLIGENCE.md), [docs/PRODUCT_IDENTITY.md](docs/PRODUCT_IDENTITY.md) and [docs/CONFIDENTIALITY_AND_DISCLOSURE.md](docs/CONFIDENTIALITY_AND_DISCLOSURE.md). Live Tavily access is not verified until an operator configures a key and runs a real request.
 
 ### Browser-local models
 
@@ -431,6 +435,8 @@ The rest of this project is provided as an application scaffold for the operator
 
 ## Product identity
 
-The name, tagline and description are centralized in `frontend/lib/brand.ts`. Change that file to rename the product without hunting through components.
+Emberline was created and owned by **Puneeth Ram**. Its tagline is **"Intelligence, without boundaries."** Identity facts live in `backend/app/services/product_identity.py` (server source of truth), `frontend/lib/brand.ts` and the local prompt in `frontend/lib/local-inference/model-config.ts`. Upstream credits: Gemini by Google, GPT-OSS by OpenAI, Qwen by Alibaba's Qwen team; Emberline does not claim to have trained foundation models. See [docs/PRODUCT_IDENTITY.md](docs/PRODUCT_IDENTITY.md).
 
 Emberline is not affiliated with OpenAI, Google, Cloudflare, Supabase, or React Bits.
+
+**Confidentiality note:** the public GitHub repository exposes the source code. Chat confidentiality protects secrets and sensitive operational details but cannot make public source code secret; make the repository private if source confidentiality is required. See [docs/CONFIDENTIALITY_AND_DISCLOSURE.md](docs/CONFIDENTIALITY_AND_DISCLOSURE.md).

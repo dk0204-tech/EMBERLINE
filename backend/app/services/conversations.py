@@ -65,6 +65,7 @@ async def save_turn(
     model: str,
     attachments: list[dict] | None,
     project_id: str | None = None,
+    assistant_attachments: list[dict] | None = None,
 ) -> str | None:
     """Persist one exchange. Returns the conversation id, or None without auth."""
     if not user_id:
@@ -103,6 +104,7 @@ async def save_turn(
             role="assistant",
             content=assistant_content,
             model=model,
+            attachments=assistant_attachments or None,
         )
     )
     await session.commit()

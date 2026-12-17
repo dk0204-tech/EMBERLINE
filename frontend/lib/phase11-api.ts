@@ -247,6 +247,16 @@ export const phase11Api = {
       method: 'POST',
       token,
     }),
+  retryWorkflowRun: (runId: string, token: string) =>
+    apiRequest<WorkflowRun>(`/api/v1/workflow-runs/${encodeURIComponent(runId)}/retry`, {
+      method: 'POST',
+      token,
+    }),
+  deleteWorkflowRun: (runId: string, token: string) =>
+    apiRequest<void>(`/api/v1/workflow-runs/${encodeURIComponent(runId)}`, {
+      method: 'DELETE',
+      token,
+    }),
 
   // ------------------------------------------------------------ memory
   memory: (token: string, params: { scope?: 'global' | 'project'; projectId?: string } = {}) => {

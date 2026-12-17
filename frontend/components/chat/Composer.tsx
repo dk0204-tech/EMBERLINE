@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, FileText, ImagePlus, Mic, Paperclip, Square, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, FileText, Globe, ImagePlus, Mic, Paperclip, Square, X } from 'lucide-react';
 import GlassSurface from '@/components/ai/GlassSurface';
 import { AudioRecorder } from '@/components/audio/AudioRecorder';
 import { MAX_CHAT_IMAGES, prepareImage } from '@/lib/image';
@@ -21,6 +21,12 @@ import {
   describeLocalState,
 } from '@/lib/local-inference/model-config';
 import type { LocalState } from '@/lib/local-inference/types';
+import {
+  WEB_SEARCH_DEPTH_LABELS,
+  WEB_SEARCH_FRESHNESS_LABELS,
+  WEB_SEARCH_MODE_LABELS,
+  webSearchControlStatus,
+} from '@/lib/web-search';
 import type {
   ChatMessage,
   DocumentSummary,
@@ -28,6 +34,9 @@ import type {
   ModelInfo,
   ResponseLength,
   ResponseMode,
+  WebSearchDepth,
+  WebSearchFreshness,
+  WebSearchMode,
 } from '@/lib/types';
 
 const MAX_CHARS = 8000;
@@ -52,6 +61,7 @@ export function Composer({
   responseLength,
   onResponseModeChange,
   onResponseLengthChange,
+  webSearch,
   history,
 }: {
   onSend: (text: string, images?: ImageAttachment[]) => void;
@@ -72,6 +82,22 @@ export function Composer({
   responseLength: ResponseLength;
   onResponseModeChange: (mode: ResponseMode) => void;
   onResponseLengthChange: (length: ResponseLength) => void;
+  webSearch?: {
+    available: boolean;
+    configured: boolean;
+    enabled: boolean;
+    mode: WebSearchMode;
+    freshness: WebSearchFreshness;
+    depth: WebSearchDepth;
+    startDate?: string;
+    endDate?: string;
+    onToggle: (enabled: boolean) => void;
+    onModeChange: (mode: WebSearchMode) => void;
+    onFreshnessChange: (freshness: WebSearchFreshness) => void;
+    onDepthChange: (depth: WebSearchDepth) => void;
+    onStartDateChange?: (value: string) => void;
+    onEndDateChange?: (value: string) => void;
+  };
   history?: Pick<ChatMessage, 'role' | 'content' | 'images'>[];
   voice?: {
     enabled: boolean;
@@ -346,6 +372,140 @@ export function Composer({
                 <span className="font-medium">Lightweight local model · fixed limits</span>
               ) : null}
             </div>
+
+            {webSearch ? (
+              <div className="px-3 pb-1" aria-label="Web search controls">
+                <div className="flex flex-wrap items-center gap-2 text-[0.65rem] text-[var(--muted)]">
+                  {(() => {
+                    const active =
+                      webSearch.mode === 'automatic' ||
+                      (webSearch.mode === 'manual' && webSearch.enabled);
+                    const unavailable = !webSearch.available || !webSearch.configured;
+                    return (
+                      <button
+                        type="button"
+                        className="btn-ghost inline-flex items-center gap-1 !px-2 !py-0.5 !text-[0.65rem]"
+                        data-active={active}
+                        aria-pressed={active}
+                        aria-label="Search the web"
+                        title={
+                          unavailable
+                            ? webSearchControlStatus(webSearch)
+                            : active
+                              ? 'Web search is on. Click to turn it off.'
+                              : 'Search the web for this request'
+                        }
+                        disabled={streaming || unavailable}
+                        onClick={() => {
+                          if (active) {
+                            webSearch.onToggle(false);
+                            webSearch.onModeChange('off');
+                          } else {
+                            webSearch.onToggle(true);
+                            webSearch.onModeChange('manual');
+                          }
+                        }}
+                      >
+                        <Globe size={12} />
+                        Search Web
+                        {active ? <span aria-hidden="true">· On</span> : null}
+                      </button>
+                    );
+                  })()}
+                  <label className="inline-flex items-center gap-1">
+                    <span>Web</span>
+                    <select
+                      className="model-select !py-0.5 !text-[0.65rem]"
+                      value={webSearch.mode}
+                      onChange={(event) =>
+                        webSearch.onModeChange(event.target.value as WebSearchMode)
+                      }
+                      aria-label="Web search mode"
+                      disabled={streaming || !webSearch.available || !webSearch.configured}
+                    >
+                      {(Object.keys(WEB_SEARCH_MODE_LABELS) as WebSearchMode[]).map((mode) => (
+                        <option key={mode} value={mode}>
+                          {WEB_SEARCH_MODE_LABELS[mode]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {webSearch.mode !== 'off' ? (
+                    <>
+                      <label className="inline-flex items-center gap-1">
+                        <span>Freshness</span>
+                        <select
+                          className="model-select !py-0.5 !text-[0.65rem]"
+                          value={webSearch.freshness}
+                          onChange={(event) =>
+                            webSearch.onFreshnessChange(event.target.value as WebSearchFreshness)
+                          }
+                          aria-label="Web freshness"
+                          disabled={streaming || !webSearch.available || !webSearch.configured}
+                        >
+                          {(Object.keys(WEB_SEARCH_FRESHNESS_LABELS) as WebSearchFreshness[]).map(
+                            (freshness) => (
+                              <option key={freshness} value={freshness}>
+                                {WEB_SEARCH_FRESHNESS_LABELS[freshness]}
+                              </option>
+                            ),
+                          )}
+                        </select>
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <span>Depth</span>
+                        <select
+                          className="model-select !py-0.5 !text-[0.65rem]"
+                          value={webSearch.depth}
+                          onChange={(event) =>
+                            webSearch.onDepthChange(event.target.value as WebSearchDepth)
+                          }
+                          aria-label="Web search depth"
+                          disabled={streaming || !webSearch.available || !webSearch.configured}
+                        >
+                          {(Object.keys(WEB_SEARCH_DEPTH_LABELS) as WebSearchDepth[]).map((depth) => (
+                            <option key={depth} value={depth}>
+                              {WEB_SEARCH_DEPTH_LABELS[depth]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  ) : null}
+                  {webSearch.mode !== 'off' && webSearch.freshness === 'custom' ? (
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      <label className="inline-flex items-center gap-1">
+                        <span>From</span>
+                        <input
+                          type="date"
+                          className="input !w-auto !px-1.5 !py-0.5 !text-[0.65rem]"
+                          value={webSearch.startDate ?? ''}
+                          max={webSearch.endDate || undefined}
+                          onChange={(event) => webSearch.onStartDateChange?.(event.target.value)}
+                          aria-label="Web search start date"
+                          disabled={streaming || !webSearch.available || !webSearch.configured}
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <span>To</span>
+                        <input
+                          type="date"
+                          className="input !w-auto !px-1.5 !py-0.5 !text-[0.65rem]"
+                          value={webSearch.endDate ?? ''}
+                          min={webSearch.startDate || undefined}
+                          onChange={(event) => webSearch.onEndDateChange?.(event.target.value)}
+                          aria-label="Web search end date"
+                          disabled={streaming || !webSearch.available || !webSearch.configured}
+                        />
+                      </label>
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-1 text-[0.62rem] leading-relaxed text-[var(--faint)]" role="status">
+                  {webSearchControlStatus(webSearch)}
+                </p>
+              </div>
+            ) : null}
 
             <div className="composer-tools">
               <input

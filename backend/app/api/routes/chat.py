@@ -24,7 +24,17 @@ from app.providers.router import ModelRouter
 from app.runtime.adapters import prepare_chat
 from app.runtime.capabilities import MAX_IMAGES_PER_REQUEST
 from app.runtime.contracts import error_category_for
-from app.schemas.chat import ChatRequest, StopRequest
+from app.schemas.chat import (
+    ChatRequest,
+    StopRequest,
+    WebContextRequest,
+    WebContextResponse,
+)
+from app.services.confidentiality import (
+    REFUSAL_MESSAGE,
+    assess_disclosure_request,
+    redact_secrets,
+)
 from app.services.chat import (
     DEFAULT_SYSTEM_PROMPT,
     cancel_generation,
@@ -35,7 +45,7 @@ from app.services.chat import (
     register_generation,
     sse,
 )
-from app.services.context import build_context, estimate_tokens
+from app.services.context import build_context, estimate_tokens, estimate_turn
 from app.services.conversations import save_turn
 from app.services.document_index import build_document_context, search_chunks
 from app.services.generation_profiles import (
@@ -43,6 +53,14 @@ from app.services.generation_profiles import (
     resolve_generation_profile,
 )
 from app.services.project_context import resolve_chat_context
+from app.services.web_search.service import (
+    WebDecision,
+    WebResearchService,
+    _FAILURE_MESSAGES,
+    build_web_system_context,
+    resolve_web_decision,
+)
+from app.services.web_search.types import WebResearchResult
 from app.services.long_document import (
     all_sources,
     full_document_context,
@@ -216,9 +234,27 @@ async def chat_stream(
     storage: SupabaseStorage = Depends(get_storage),
 ):
     await enforce_rate(request, user.id if user else None, "chat")
+    settings = get_settings()
     has_images = any(turn.images for turn in payload.messages)
     request_id = payload.request_id or new_request_id()
     owner = user.id if user else None
+    # Server-side confidentiality and web-mode decisions happen before any
+    # provider or search call. A refusal never reaches a model or a search
+    # provider; the web_search rate bucket only applies to actual research.
+    last_user = payload.messages[-1]
+    disclosure = assess_disclosure_request(last_user.content)
+    web_decision = resolve_web_decision(
+        manual=payload.web_search,
+        requested_mode=payload.web_search_mode,
+        freshness=payload.web_search_freshness,
+        depth=payload.web_search_depth,
+        start_date=payload.web_search_start_date,
+        end_date=payload.web_search_end_date,
+        text=last_user.content,
+        settings=settings,
+    )
+    if web_decision.active and not disclosure.refused:
+        await enforce_rate(request, owner, "web_search")
     project_instructions = ""
     memory_instructions = ""
     resolved_project_id: str | None = None
@@ -288,16 +324,23 @@ async def chat_stream(
     if custom_instructions:
         system = f"{system}\n\n{custom_instructions}"
     try:
-        doc_context, sources, retrieval, coverage = await _document_context(
-            user,
-            payload,
-            provider=provider,
-            remote_model=remote_model,
-            profile=profile,
-            base_system=base_system,
-            custom_instructions=custom_instructions,
-            cancel=cancel,
-        )
+        if disclosure.refused:
+            # Never touch documents or call a model for a refused disclosure.
+            doc_context, sources, retrieval, coverage = "", [], "none", {
+                "method": "none",
+                "complete": False,
+            }
+        else:
+            doc_context, sources, retrieval, coverage = await _document_context(
+                user,
+                payload,
+                provider=provider,
+                remote_model=remote_model,
+                profile=profile,
+                base_system=base_system,
+                custom_instructions=custom_instructions,
+                cancel=cancel,
+            )
         if doc_context:
             system = f"{system}\n\n{doc_context}"
         plan = build_context(
@@ -315,9 +358,31 @@ async def chat_stream(
         raise
     if plan.notice:
         system = f"{system}\n\n{plan.notice}"
-    last_user = payload.messages[-1]
+
+    web_available_tokens = 0
+    if web_decision.active and not disclosure.refused:
+        turns_tokens = sum(
+            estimate_turn(turn, image_tokens=profile.image_tokens_per_image)
+            for turn in plan.turns
+        )
+        web_available_tokens = max(
+            0,
+            int(plan.metadata.get("available_input_budget", 0)) - turns_tokens - 64,
+        )
+
+    web_meta = {
+        **web_decision.as_dict(),
+        "configured": settings.web_search_configured,
+        "provider": "tavily",
+        "status": (
+            "pending"
+            if web_decision.active and not disclosure.refused
+            else (web_decision.unavailable_reason or "off")
+        ),
+    }
 
     async def event_stream():
+        nonlocal plan, system
         parts: list[str] = []
         used_provider = provider
         used_model = model_id
@@ -328,6 +393,10 @@ async def chat_stream(
         retry_status = "none"
         finish_reason = "not_reported"
         used_provider_name = provider.name
+        web_result: WebResearchResult | None = None
+        web_summary: dict[str, object] | None = None
+        final_web_sources: list[dict[str, object]] = []
+        web_completed_stage = False
         try:
             yield sse(
                 "meta",
@@ -349,8 +418,232 @@ async def chat_stream(
                     "output_modality": diagnostics.output_modality,
                     "resolution_source": diagnostics.resolution_source,
                     "plan": list(prepared.plan),
+                    "web_search": web_meta,
                 },
             )
+            # Server-side confidentiality refusal: no model call, no search.
+            if disclosure.refused:
+                refusal = disclosure.safe_response or REFUSAL_MESSAGE
+                yield sse("delta", {"text": refusal})
+                conversation_id = payload.conversation_id
+                if user and persistence_available():
+                    conversation_id = await _persist(
+                        user,
+                        payload,
+                        last_user,
+                        refusal,
+                        model_id,
+                        storage,
+                        project_id=resolved_project_id,
+                    )
+                final_status = "completed"
+                yield sse(
+                    "done",
+                    {
+                        "text": refusal,
+                        "conversation_id": conversation_id,
+                        "model": model_id,
+                        "provider": provider.name,
+                        "provider_model": remote_model,
+                        "identity": model_id,
+                        "completion_status": "completed",
+                        "finish_reason": "stop",
+                        "incomplete": False,
+                        "output_truncated": False,
+                        "retry_status": "none",
+                        "cancellation_status": "none",
+                        "confidentiality": "refused",
+                        "web_search": {**web_meta, "status": "off"},
+                        "duration_ms": int((time.perf_counter() - started_at) * 1000),
+                    },
+                )
+                return
+            # Web search was requested but is disabled or not configured.
+            if web_decision.requested and not web_decision.active:
+                unavailable_status = web_decision.unavailable_reason or "disabled"
+                warning_message = _FAILURE_MESSAGES.get(
+                    unavailable_status, _FAILURE_MESSAGES["disabled"]
+                )
+                yield sse("warning", {"message": warning_message})
+                system = f"{system}\n\nWeb search status: {unavailable_status}. {warning_message}"
+                web_meta["status"] = unavailable_status
+                web_summary = {**web_meta, "message": warning_message}
+            # Active controlled two-stage research with truthful progress.
+            if web_decision.active:
+                provider_override = getattr(request.app.state, "web_search_provider", None)
+                service = getattr(request.app.state, "web_search_service", None)
+                if service is None:
+                    service = WebResearchService(settings, provider=provider_override)
+                queue: asyncio.Queue = asyncio.Queue()
+
+                async def on_progress(stage: str, detail: dict[str, object]) -> None:
+                    await queue.put((stage, dict(detail)))
+
+                research_task = asyncio.create_task(
+                    service.research(
+                        query=last_user.content,
+                        mode=web_decision.mode,
+                        depth=web_decision.depth,
+                        freshness=web_decision.freshness,
+                        news=web_decision.news,
+                        start_date=web_decision.start_date,
+                        end_date=web_decision.end_date,
+                        max_context_tokens=min(
+                            int(settings.web_search_max_content_tokens),
+                            web_available_tokens,
+                        ),
+                        user_id=owner,
+                        cancel=cancel,
+                        on_progress=on_progress,
+                    )
+                )
+                research_cancelled = False
+                try:
+                    while not research_task.done() or not queue.empty():
+                        if cancel.is_set():
+                            research_cancelled = True
+                            research_task.cancel()
+                            break
+                        if await request.is_disconnected():
+                            cancel.set()
+                            research_cancelled = True
+                            research_task.cancel()
+                            break
+                        queue_task = asyncio.create_task(queue.get())
+                        done, _ = await asyncio.wait(
+                            {queue_task, research_task},
+                            timeout=0.1,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if queue_task in done:
+                            stage, detail = queue_task.result()
+                            yield sse("research", {"stage": stage, **detail})
+                        else:
+                            queue_task.cancel()
+                    while not queue.empty():
+                        stage, detail = queue.get_nowait()
+                        yield sse("research", {"stage": stage, **detail})
+                    if research_cancelled and not research_task.done():
+                        try:
+                            await asyncio.wait_for(research_task, timeout=1.0)
+                        except BaseException:  # noqa: BLE001 - cancelled task cleanup
+                            pass
+                    if research_cancelled:
+                        web_result = WebResearchResult(
+                            status="cancelled",
+                            mode=web_decision.mode,
+                            depth=web_decision.depth,  # type: ignore[arg-type]
+                            freshness=web_decision.freshness,  # type: ignore[arg-type]
+                            news=web_decision.news,
+                            cancelled=True,
+                            message="Web research was cancelled.",
+                        )
+                    else:
+                        try:
+                            web_result = await research_task
+                        except asyncio.CancelledError:
+                            web_result = WebResearchResult(
+                                status="cancelled",
+                                mode=web_decision.mode,
+                                depth=web_decision.depth,  # type: ignore[arg-type]
+                                freshness=web_decision.freshness,  # type: ignore[arg-type]
+                                news=web_decision.news,
+                                cancelled=True,
+                                message="Web research was cancelled.",
+                            )
+                finally:
+                    await service.aclose()
+                web_summary = web_result.summary()
+                web_meta["status"] = web_result.status
+                if web_result.status == "cancelled" or cancel.is_set():
+                    conversation_id = payload.conversation_id
+                    final_status = "cancelled"
+                    yield sse(
+                        "done",
+                        {
+                            "text": "",
+                            "stopped": True,
+                            "conversation_id": conversation_id,
+                            "model": model_id,
+                            "provider": provider.name,
+                            "provider_model": remote_model,
+                            "identity": model_id,
+                            "cancellation_status": "client_requested",
+                            "completion_status": "cancelled",
+                            "finish_reason": None,
+                            "incomplete": False,
+                            "output_truncated": False,
+                            "retry_status": retry_status,
+                            "web_search": web_summary,
+                            "duration_ms": int((time.perf_counter() - started_at) * 1000),
+                        },
+                    )
+                    return
+                final_web_sources = [source.public_dict() for source in web_result.sources]
+                if web_result.status == "ok":
+                    system = f"{system}\n\n{build_web_system_context(web_result)}"
+                    if web_result.message:
+                        yield sse("warning", {"message": str(web_result.message)})
+                    try:
+                        plan = build_context(
+                            payload.messages,
+                            profile.context_window,
+                            profile.max_output_tokens,
+                            extra_tokens=(estimate_tokens(doc_context) if doc_context else 0)
+                            + web_result.context_tokens,
+                            system_text=base_system,
+                            custom_instructions=custom_instructions,
+                            image_tokens=profile.image_tokens_per_image,
+                        )
+                        if plan.notice:
+                            system = f"{system}\n\n{plan.notice}"
+                    except AppError:
+                        # The precomputed web budget should prevent this. If a
+                        # stricter final plan rejects it, omit the web evidence
+                        # honestly instead of silently dropping sources.
+                        yield sse(
+                            "warning",
+                            {
+                                "message": (
+                                    "The retrieved web context did not fit the final context plan and was "
+                                    "not included. The answer uses the model's existing knowledge."
+                                )
+                            },
+                        )
+                        system = (
+                            base_system
+                            + (f"\n\n{custom_instructions}" if custom_instructions else "")
+                            + (f"\n\n{doc_context}" if doc_context else "")
+                            + "\n\nWeb research evidence was retrieved but omitted because it did not fit the "
+                            "context budget. Do not claim to have read it."
+                        )
+                        web_summary = {**web_summary, "status": "context_too_large"}
+                        web_result.status = "context_too_large"
+                        final_web_sources = []
+                    yield sse(
+                        "web_sources",
+                        {"sources": final_web_sources, "web_search": web_summary},
+                    )
+                else:
+                    failure_message = web_result.message or _FAILURE_MESSAGES.get(
+                        web_result.status, _FAILURE_MESSAGES["failed"]
+                    )
+                    yield sse("warning", {"message": failure_message})
+                    system = f"{system}\n\n{build_web_system_context(web_result, failure_note=failure_message)}"
+                    yield sse(
+                        "web_sources",
+                        {"sources": final_web_sources, "web_search": web_summary},
+                    )
+                yield sse(
+                    "research",
+                    {
+                        "stage": "generating_answer",
+                        "used_sources": len(
+                            [source for source in web_result.sources if source.used]
+                        ),
+                    },
+                )
+                web_completed_stage = True
             if plan.notice:
                 yield sse("warning", {"message": plan.notice})
             if retrieval in {"full_document", "staged_map_summary"} and coverage.get("notice"):
@@ -445,9 +738,12 @@ async def chat_stream(
                                 if await is_cancelled(request_id):
                                     stopped = True
                                     break
+                            safe_delta = redact_secrets(delta, settings)
+                            if not safe_delta:
+                                continue
                             emitted = True
-                            parts.append(delta)
-                            yield sse("delta", {"text": delta})
+                            parts.append(safe_delta)
+                            yield sse("delta", {"text": safe_delta})
                     finish_reason = finish_holder[-1] if finish_holder else "not_reported"
                     break
                 except ProviderError as exc:
@@ -475,7 +771,7 @@ async def chat_stream(
                         },
                     )
 
-            full = "".join(parts)
+            full = redact_secrets("".join(parts), settings)
             if stopped:
                 conversation_id = payload.conversation_id
                 if user and full.strip() and persistence_available():
@@ -487,6 +783,7 @@ async def chat_stream(
                         used_model,
                         storage,
                         project_id=resolved_project_id,
+                        web_sources=final_web_sources,
                     )
                 final_status = "cancelled"
                 yield sse(
@@ -559,6 +856,7 @@ async def chat_stream(
                     used_model,
                     storage,
                     project_id=resolved_project_id,
+                    web_sources=final_web_sources,
                 )
                 if conversation_id is None:
                     yield sse(
@@ -571,6 +869,8 @@ async def chat_stream(
                 used_model,
             )
             final_status = "completed"
+            if web_completed_stage:
+                yield sse("research", {"stage": "completed"})
             yield sse(
                 "done",
                 {
@@ -592,6 +892,7 @@ async def chat_stream(
                     "output_truncated": output_truncated,
                     "response_mode": profile.response_mode,
                     "response_length": profile.response_length,
+                    "web_search": web_summary,
                     "duration_ms": int((time.perf_counter() - started_at) * 1000),
                 },
             )
@@ -638,12 +939,18 @@ async def _persist(
     model_id: str,
     storage: SupabaseStorage,
     project_id: str | None = None,
+    web_sources: list[dict[str, object]] | None = None,
 ) -> str | None:
     attachments = await _store_attachments(user, last_user, storage)
     if payload.document_ids:
         attachments = attachments + [
             {"document_id": document_id} for document_id in payload.document_ids
         ]
+    assistant_attachments = [
+        {"type": "web_source", **item}
+        for item in (web_sources or [])
+        if item.get("used", True)
+    ]
     try:
         async with session_scope() as session:
             return await save_turn(
@@ -656,10 +963,186 @@ async def _persist(
                 model_id,
                 attachments or None,
                 project_id=project_id,
+                assistant_attachments=assistant_attachments or None,
             )
     except Exception:  # noqa: BLE001
         logger.exception("persistence_failed conversation=%s", payload.conversation_id)
         return None
+
+
+@router.post("/api/v1/chat/web-context", response_model=WebContextResponse)
+async def chat_web_context(
+    payload: WebContextRequest,
+    request: Request,
+    user: AuthUser | None = Depends(user_optional),
+) -> WebContextResponse:
+    """Retrieve public web evidence for browser-local dk_delta.
+
+    The authenticated backend search service performs search/extraction and
+    returns real evidence text. No hosted model is called and the final answer
+    is still generated in the browser by dk_delta.
+    """
+    settings = get_settings()
+    disclosure = assess_disclosure_request(payload.query)
+    if disclosure.refused:
+        return WebContextResponse(
+            status="refused",
+            mode=payload.mode,
+            depth=payload.depth,
+            freshness=payload.freshness,
+            message=disclosure.safe_response or REFUSAL_MESSAGE,
+            error_code="confidentiality_refused",
+        )
+    decision = resolve_web_decision(
+        manual=payload.mode == "manual",
+        requested_mode=payload.mode,
+        freshness=payload.freshness,
+        depth=payload.depth,
+        start_date=payload.start_date,
+        end_date=payload.end_date,
+        text=payload.query,
+        settings=settings,
+    )
+    if decision.requested and not decision.active:
+        status = decision.unavailable_reason or "disabled"
+        return WebContextResponse(
+            status=status,
+            mode=decision.mode,
+            depth=decision.depth,
+            freshness=decision.freshness,
+            news=decision.news,
+            message=_FAILURE_MESSAGES.get(status, _FAILURE_MESSAGES["disabled"]),
+            error_code="web_search_disabled" if status == "disabled" else "web_search_not_configured",
+            limitation=(
+                "Web search is not available, so dk_delta answers from its existing knowledge only."
+            ),
+        )
+    if not decision.requested:
+        return WebContextResponse(
+            status="off" if decision.mode == "off" else "not_needed",
+            mode=decision.mode,
+            depth=decision.depth,
+            freshness=decision.freshness,
+            news=decision.news,
+            message=(
+                "Web search was off for this request."
+                if decision.mode == "off"
+                else "Automatic web search found no need for current information for this message."
+            ),
+        )
+    await enforce_rate(request, user.id if user else None, "web_search")
+    # Budget evidence for dk_delta's 4,096-token context / 256 output tokens.
+    # Reserve generous room for the local system prompt (identity +
+    # confidentiality), the user message, safety margin and overhead.
+    local_context_window = 4096
+    local_max_output = 256
+    local_system_reserve = 700
+    local_safety = 256
+    local_overhead = 96
+    user_tokens = estimate_tokens(payload.query)
+    available_tokens = max(
+        0,
+        local_context_window
+        - local_max_output
+        - local_system_reserve
+        - local_safety
+        - local_overhead
+        - user_tokens
+        - 48,
+    )
+    # Keep evidence within a conservative text budget for the 6,000-character
+    # browser-local input limit; the browser re-checks its own budget.
+    max_tokens = min(available_tokens, 900, int(settings.web_search_max_content_tokens))
+    if max_tokens < 96:
+        message = (
+            "The retrieved web context would not fit dk_delta's small 4K context window. "
+            "The local model answers from its existing knowledge only."
+        )
+        return WebContextResponse(
+            status="context_too_large",
+            mode=decision.mode,
+            depth=decision.depth,
+            freshness=decision.freshness,
+            news=decision.news,
+            message=message,
+            limitation=message,
+            error_code="web_search_context_too_large",
+            usage=dict(_web_usage_snapshot(user.id if user else None, settings)),
+        )
+    provider_override = getattr(request.app.state, "web_search_provider", None)
+    service = getattr(request.app.state, "web_search_service", None)
+    if service is None:
+        service = WebResearchService(settings, provider=provider_override)
+    cancel = asyncio.Event()
+    research_task = asyncio.create_task(
+        service.research(
+            query=payload.query,
+            mode="manual" if payload.mode == "manual" else "automatic",
+            depth=decision.depth,
+            freshness=decision.freshness,
+            news=decision.news,
+            start_date=decision.start_date,
+            end_date=decision.end_date,
+            max_context_tokens=max_tokens,
+            user_id=user.id if user else None,
+            cancel=cancel,
+        )
+    )
+    try:
+        while not research_task.done():
+            if await request.is_disconnected():
+                cancel.set()
+                research_task.cancel()
+                break
+            await asyncio.sleep(0.05)
+        try:
+            result = await research_task
+        except asyncio.CancelledError:
+            result = WebResearchResult(
+                status="cancelled",
+                mode=payload.mode,
+                depth=decision.depth,  # type: ignore[arg-type]
+                freshness=decision.freshness,  # type: ignore[arg-type]
+                news=decision.news,
+                cancelled=True,
+                message="Web research was cancelled.",
+            )
+    finally:
+        await service.aclose()
+    limitation = None
+    if result.status != "ok":
+        limitation = (
+            result.message
+            or "Web context was not available; dk_delta answers from its existing knowledge only."
+        )
+    return WebContextResponse(
+        status=result.status,
+        mode=decision.mode,
+        depth=decision.depth,
+        freshness=decision.freshness,
+        news=decision.news,
+        provider=result.provider,
+        queries=list(result.queries),
+        sources=[source.public_dict() for source in result.sources],
+        excluded_sources=list(result.excluded_sources),
+        context_text=result.context_text if result.status == "ok" else "",
+        context_tokens=result.context_tokens,
+        context_chars=result.context_chars,
+        usage=dict(result.usage),
+        error_code=result.error_code,
+        message=result.message,
+        limitation=limitation,
+    )
+
+
+def _web_usage_snapshot(user_id: str | None, settings: object) -> dict[str, object]:
+    from app.services.web_search.usage import web_search_usage
+
+    if hasattr(settings, "web_search_monthly_credit_limit"):
+        web_search_usage.monthly_credit_limit = max(
+            1, int(getattr(settings, "web_search_monthly_credit_limit"))
+        )
+    return dict(web_search_usage.snapshot(user_id))
 
 
 @router.post("/api/v1/chat/stop")

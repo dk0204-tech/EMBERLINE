@@ -200,6 +200,21 @@ Live mode uses only providers with keys configured in that process, skips browse
 
 ## Phase 11 tests
 
+Commands run on 2026-12-17 (Phase 11.2 pre-merge):
+
+```bash
+cd backend && python -m pytest --disable-warnings    # 487 passed, 18 skipped
+cd training && python -m pytest -q                  # 10 passed
+cd frontend && npx vitest run                       # 15 files, 175 tests passed
+cd frontend && npm run lint                         # exit 0
+cd frontend && npm run typecheck                    # exit 0
+cd frontend && npm run build                        # exit 0
+```
+
+Phase 11.2 additions (`backend/tests/test_phase11_workflow_recovery.py`, 5 tests): concurrent lease claim (only one winner), live heartbeat renewal preventing recovery, expired-lease recovery that marks `interrupted` while preserving completed steps, ownership rejection for get/retry/cancel/delete, atomic single-winner duplicate retry, retry resuming only unfinished steps without repeating completed provider calls (including failed-run retry), configurable retention purge excluding active runs, user-scoped and all-user purge, individual terminal run deletion and active-run delete refusal, maintenance pass (`recover_stale_runs` + `purge_expired_runs`), and account deletion removing workflow inputs/steps/runs while keeping another user's data. `test_phase11.py` also asserts promoted and rolled-back Forge artifacts stay `runtime_verified: false`.
+
+Phase 11.2 local gaps: the 18 backend skips are 15 existing PostgreSQL/embedding skips plus 3 `test_postgres_phase11.py` tests (requires `TEST_DATABASE_URL`). Docker is absent locally, so the updated migration 004 and PostgreSQL Phase 11 tests have not been executed locally; CI `postgres-phase11` and `docker` must run on the Phase 11.2 commit. Live Supabase auth and authenticated browser QA are blocked without a dedicated test project; see `docs/PHASE11_2_AUTH_QA.md`. No authenticated screenshots were captured.
+
 Commands run on 2026-12-17 (Phase 11.1 audit):
 
 ```bash

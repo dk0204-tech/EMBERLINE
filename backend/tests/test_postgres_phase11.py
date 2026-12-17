@@ -357,10 +357,17 @@ async def test_migration_up_schema_idempotency_down_and_recovery(pg_phase11) -> 
 async def _seed_phase11(factory) -> dict[str, str]:
     ids: dict[str, str] = {}
     async with factory() as session:
+        # Profiles must exist before rows that reference them. Flush them
+        # explicitly because the models do not declare ORM relationships.
         session.add_all(
             [
                 Profile(id=USER_A, email="a@example.com"),
                 Profile(id=USER_B, email="b@example.com"),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
                 Workspace(id="a0000000-0000-4000-8000-000000000001", user_id=USER_A, name="A ws"),
                 Workspace(id="b0000000-0000-4000-8000-000000000001", user_id=USER_B, name="B ws"),
                 Project(id="a0000000-0000-4000-8000-000000000002", user_id=USER_A, name="A proj"),
@@ -946,6 +953,7 @@ async def test_application_ownership_with_postgres_routes(pg_phase11, monkeypatc
 
     async with factory() as session:
         session.add(Profile(id=USER_B, email="b@example.com"))
+        await session.flush()
         session.add(
             Document(
                 id="d0000000-0000-4000-8000-000000000001",

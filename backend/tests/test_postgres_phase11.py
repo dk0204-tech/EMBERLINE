@@ -1076,7 +1076,6 @@ async def test_application_ownership_with_postgres_routes(pg_phase11, monkeypatc
             for path in (
                 f"/api/v1/projects/{project['id']}",
                 f"/api/v1/prompts/{prompt['id']}",
-                f"/api/v1/memory/{memory_global['id']}",
                 f"/api/v1/workflows/{workflow['id']}",
                 f"/api/v1/forge/datasets/{dataset['id']}",
                 f"/api/v1/forge/experiments/{experiment['id']}",
@@ -1099,8 +1098,12 @@ async def test_application_ownership_with_postgres_routes(pg_phase11, monkeypatc
                 assert project["id"] not in response.text, path
                 assert dataset["id"] not in response.text, path
                 assert artifact["id"] not in response.text, path
+                assert memory_global["id"] not in response.text, path
             assert (await client.patch(f"/api/v1/projects/{project['id']}", json={"name": "stolen"})).status_code == 404
             assert (await client.delete(f"/api/v1/prompts/{prompt['id']}")).status_code == 404
+            assert (
+                await client.patch(f"/api/v1/memory/{memory_global['id']}", json={"content": "stolen"})
+            ).status_code == 404
             assert (await client.delete(f"/api/v1/memory/{memory_global['id']}")).status_code == 404
             assert (await client.delete(f"/api/v1/workflows/{workflow['id']}")).status_code == 404
             assert (await client.delete(f"/api/v1/forge/datasets/{dataset['id']}")).status_code == 404
@@ -1132,7 +1135,9 @@ async def test_application_ownership_with_postgres_routes(pg_phase11, monkeypatc
             current["user"] = AuthUser(id=USER_A, email="a@example.com", access_token="a")
             assert (await client.get(f"/api/v1/projects/{project['id']}")).status_code == 200
             assert (await client.get(f"/api/v1/prompts/{prompt['id']}")).status_code == 200
-            assert (await client.get(f"/api/v1/memory/{memory_project['id']}")).status_code == 200
+            memory_list = await client.get("/api/v1/memory")
+            assert memory_list.status_code == 200
+            assert memory_project["id"] in memory_list.text
             assert (await client.get(f"/api/v1/workflows/{workflow['id']}")).status_code == 200
             promoted = await client.post(
                 f"/api/v1/forge/artifacts/{artifact['id']}/promote",

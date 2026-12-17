@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from forge_kit import ROOT
+from forge_kit.config import find_base_model
+from forge_kit.runs import ensure_within
 from app.services.forge import evaluate_categories, evaluation_is_promotion_eligible
 
 VALID_CHECKS = {"non_empty", "contains", "exact", "json_valid", "refusal"}
@@ -156,14 +158,33 @@ def live_evaluate(
     max_new_tokens: int = 128,
 ) -> dict[str, Any]:
     """Explicit live inference on a local GPU machine. No network required."""
+    registry_model = find_base_model(model_path)
+    if registry_model is None:
+        raise RuntimeError("model_not_in_verified_registry")
+    if registry_model.get("role") == "inference_export":
+        raise RuntimeError("inference_export_is_not_a_training_checkpoint")
+    expected_revision = str(registry_model.get("revision") or "")
+    if not model_revision or model_revision != expected_revision:
+        raise RuntimeError("model_revision_does_not_match_verified_registry")
+    resolved_adapter = None
+    if adapter_path:
+        try:
+            resolved_adapter = ensure_within(
+                adapter_path, ROOT / "artifacts", label="adapter path"
+            )
+        except ValueError as exc:
+            raise RuntimeError("adapter_path_outside_training_artifacts") from exc
+        if not resolved_adapter.exists():
+            raise RuntimeError("adapter_path_not_found")
+    cases = load_benchmark(benchmark_path)
     try:
         import torch  # type: ignore[import-not-found]
         from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore[import-not-found]
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"live_evaluation_libraries_unavailable:{type(exc).__name__}") from exc
-
-    cases = load_benchmark(benchmark_path)
-    tokenizer = AutoTokenizer.from_pretrained(model_path, revision=model_revision)
+    tokenizer = AutoTokenizer.from_pretrained(
+        model_path, revision=model_revision, trust_remote_code=False
+    )
     if not getattr(tokenizer, "chat_template", None):
         raise RuntimeError("tokenizer_chat_template_missing")
     model = AutoModelForCausalLM.from_pretrained(
@@ -171,11 +192,12 @@ def live_evaluate(
         revision=model_revision,
         torch_dtype="auto",
         device_map="auto",
+        trust_remote_code=False,
     )
-    if adapter_path:
+    if resolved_adapter is not None:
         from peft import PeftModel  # type: ignore[import-not-found]
 
-        model = PeftModel.from_pretrained(model, adapter_path)
+        model = PeftModel.from_pretrained(model, str(resolved_adapter))
     model.eval()
     answers: dict[str, str] = {}
     for case in cases:

@@ -3,6 +3,8 @@ import type { EmailOtpType } from '@supabase/supabase-js';
 import { createServerSupabase } from '@/lib/supabase/server';
 import { sanitizeRedirect } from '@/lib/auth/redirect';
 
+const EMAIL_OTP_TYPES = new Set(['signup', 'invite', 'magiclink', 'recovery', 'email_change', 'email']);
+
 /** Handles PKCE code exchange and token_hash email links from Supabase Auth. */
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = request.nextUrl;
@@ -29,6 +31,9 @@ export async function GET(request: NextRequest) {
       verified = false;
     }
   } else if (tokenHash && rawType) {
+    if (!EMAIL_OTP_TYPES.has(rawType)) {
+      return NextResponse.redirect(new URL('/sign-in?error=auth_callback_failed', origin));
+    }
     try {
       const { error } = await supabase.auth.verifyOtp({
         token_hash: tokenHash,

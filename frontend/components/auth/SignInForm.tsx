@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Mail } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { sanitizeRedirect } from '@/lib/auth/redirect';
-import { friendlyAuthError, validateEmail, validatePassword } from '@/lib/auth/errors';
+import { validateEmail, validatePassword } from '@/lib/auth/errors';
 import { AuthNotice, AuthUnavailable, OAuthButtons, PasswordField } from './AuthBits';
 
 export function SignInForm({
@@ -111,11 +111,7 @@ export function SignInForm({
           disabled={busy}
         />
 
-        <div className="auth-row-between">
-          <label className="auth-check">
-            <input type="checkbox" name="remember" defaultChecked />
-            Keep me signed in on this device
-          </label>
+        <div className="auth-row-between" style={{ justifyContent: 'flex-end' }}>
           <Link
             href={`/forgot-password${safeNext !== '/home' ? `?next=${encodeURIComponent(safeNext)}` : ''}`}
             className="auth-link"
@@ -145,9 +141,4 @@ export function SignInForm({
       </p>
     </div>
   );
-}
-
-export function normalizeAuthErrorCode(code: string | undefined): string | undefined {
-  if (!code) return undefined;
-  return friendlyAuthError({ code });
 }

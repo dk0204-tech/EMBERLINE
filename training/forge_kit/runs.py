@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -11,11 +12,56 @@ from typing import Any
 from forge_kit import ROOT
 from app.services.forge_datasets import model_card_sections_ok
 
+RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+
 
 def runs_dir() -> Path:
     path = ROOT / "artifacts"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def validate_run_id(run_id: str) -> str:
+    value = str(run_id or "").strip()
+    if not RUN_ID_PATTERN.fullmatch(value) or ".." in value:
+        raise ValueError("Invalid run id. Use letters, numbers, dots, dashes or underscores (max 80).")
+    return value
+
+
+def ensure_within(path: str | Path, root: str | Path, *, label: str = "path") -> Path:
+    """Resolve a path and reject anything outside the approved root directory."""
+    root_resolved = Path(root).resolve()
+    candidate = Path(path)
+    if candidate.is_absolute():
+        target = candidate.resolve()
+    else:
+        cwd_target = (Path.cwd() / candidate).resolve()
+        try:
+            cwd_target.relative_to(root_resolved)
+            target = cwd_target
+        except ValueError:
+            # Also accept training-relative paths (artifacts/...) and
+            # repo-root-relative paths (training/artifacts/...).
+            if candidate.parts and candidate.parts[0] == root_resolved.parent.name:
+                target = (root_resolved.parent.parent / candidate).resolve()
+            else:
+                target = (root_resolved.parent / candidate).resolve()
+    try:
+        target.relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError(f"The {label} must stay inside {root_resolved}.") from exc
+    return target
+
+
+def run_dir(run_id: str) -> Path:
+    safe_id = validate_run_id(run_id)
+    root = runs_dir()
+    directory = (root / safe_id).resolve()
+    try:
+        directory.relative_to(root.resolve())
+    except ValueError as exc:  # pragma: no cover - validated above
+        raise ValueError("Run directory escapes training artifacts.") from exc
+    return directory
 
 
 def new_run_record(
@@ -29,8 +75,9 @@ def new_run_record(
     hardware: dict[str, Any],
     library_versions: dict[str, str],
 ) -> dict[str, Any]:
+    safe_run_id = validate_run_id(run_id)
     return {
-        "run_id": run_id,
+        "run_id": safe_run_id,
         "name": name,
         "base_model": base_model,
         "base_revision": base_revision,
@@ -50,7 +97,7 @@ def new_run_record(
 
 
 def write_run_record(record: dict[str, Any]) -> Path:
-    directory = runs_dir() / record["run_id"]
+    directory = run_dir(str(record["run_id"]))
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "run.json"
     path.write_text(json.dumps(record, indent=2), encoding="utf-8")
@@ -58,7 +105,7 @@ def write_run_record(record: dict[str, Any]) -> Path:
 
 
 def read_run_record(run_id: str) -> dict[str, Any]:
-    path = runs_dir() / run_id / "run.json"
+    path = run_dir(run_id) / "run.json"
     if not path.exists():
         raise FileNotFoundError(f"Run record not found for {run_id}")
     return json.loads(path.read_text(encoding="utf-8"))
@@ -76,7 +123,7 @@ def list_run_records() -> list[dict[str, Any]]:
 
 
 def append_event(run_id: str, event: dict[str, Any]) -> None:
-    directory = runs_dir() / run_id
+    directory = run_dir(run_id)
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / "events.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(

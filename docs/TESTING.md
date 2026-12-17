@@ -174,7 +174,7 @@ Never put this command in CI, startup, discovery or a frontend route.
 
 ## CI
 
-`.github/workflows/ci.yml` runs both test suites, lint, typecheck, production build, dependency audits, a Docker build, a container health check and `tesseract --version` inside the image. It also runs two PostgreSQL 16 service jobs: `postgres-jsonb` (existing JSONB/RLS tests) and `postgres-audio` (migration 003, RLS, ownership and cascade tests in `tests/test_postgres_audio.py`). CI does not receive provider keys and cannot prove live inference.
+`.github/workflows/ci.yml` runs both test suites, lint, typecheck, production build, dependency audits, a Docker build, a container health check and `tesseract --version` inside the image. It also runs three PostgreSQL 16 service jobs: `postgres-jsonb` (existing JSONB/RLS tests), `postgres-audio` (migration 003, RLS, ownership and cascade tests in `tests/test_postgres_audio.py`) and `postgres-phase11` (migration 004 Up/Down/Up, all 14 Phase 11 tables, RLS policies, two-user isolation and route ownership in `tests/test_postgres_phase11.py`). CI does not receive provider keys and cannot prove live inference.
 
 ## Chat model evaluation harness (Phase 10.4)
 
@@ -197,3 +197,40 @@ python scripts/evaluate_chat_models.py --mode live --confirm-live \
 ```
 
 Live mode uses only providers with keys configured in that process, skips browser-local `dk_delta` because it cannot execute in the server CLI, records model/version/request metadata and response checks, and does not store API secrets or input prompts. Verification methods are deterministic heuristics; review outputs manually before making any quality claim.
+
+## Phase 11 tests
+
+Commands run on 2026-12-17 (Phase 11.1 audit):
+
+```bash
+cd backend && python -m pytest --disable-warnings    # 482 passed, 18 skipped
+cd training && python -m pytest -q                  # 10 passed
+cd frontend && npx vitest run                       # 15 files, 175 tests passed
+cd frontend && npm run lint                         # exit 0
+cd frontend && npm run typecheck                    # exit 0
+cd frontend && npm run build                        # exit 0
+```
+
+The 18 backend skips include 15 existing PostgreSQL/embedding skips and 3 Phase 11 PostgreSQL tests (`test_postgres_phase11.py`) that require `TEST_DATABASE_URL`.
+
+Phase 11.1 audit tests:
+
+- `backend/tests/test_phase11_integrity.py` (5 tests): safe/unsafe artifact URI allowlist, lineage derived only from owned completed experiment and matching evaluation, blocked promotion for incomplete lineage, evaluation base/curated identity validation, per-user experiment `run_id` uniqueness, dataset `content_hash` equals entries hash and PII findings visible, training/base model registry match.
+- `backend/tests/test_phase11.py` additions: DB-only cross-worker cancel flag simulation and explicit workflow model requirement.
+- `backend/tests/test_postgres_phase11.py` (3 tests, skipped without `TEST_DATABASE_URL`): real migration Up schema/RLS/columns/index, idempotent re-Up, Down and recovery; non-superuser `rls_tester` two-user allowed/denied CRUD and cross-parent inserts on all 14 tables; real FastAPI route ownership on PostgreSQL for projects/documents, prompts, memory, workflows, dataset, experiment, evaluation and artifact.
+- `training/tests/test_forge_safety.py` (3 tests): run_id/path traversal guards, live-evaluate registry/adapter checks before library imports, CLI path containment and local artifact registration.
+- `frontend/tests/phase11-auth-routes.test.ts` (8 tests): OTP type allowlist rejection before Supabase, recovery redirect, PKCE exchange, hostile `next` fallback, verify errors.
+
+Phase 11 backend coverage (`backend/tests/test_phase11.py`, 12 tests): profile/onboarding/preferences/dashboard, project lifecycle and archive/restore, project delete keeps conversations detached, document ownership and attach/detach, project context/document/memory isolation and memory preference, prompt CRUD/versions/render safety/duplicate/ownership, workflow validation (invalid dependency, 9-step rejection), fake-router execution/output mapping, provider failure, cooperative cancellation, memory CRUD/clear/ownership, search isolation, dataset validation (licence/source/roles/PII/dedup/splits), dataset save/version/export/delete ownership, base-model registry and curated identity protection, experiment registration validation, evaluation regression flags and promotion eligibility, artifact promotion gate, explicit confirmation, promotion/rollback and ownership, overview counts, static migration/RLS/Down checks, and account export format v3.
+
+Frontend Phase 11 coverage (`frontend/tests/phase11-auth.test.tsx`, 13 tests; `phase11-proxy.test.ts`, 5 tests; `phase11-auth-routes.test.ts`, 8 tests): redirect allowlist rejections, protected route prefixes, non-disclosing auth error mapping, email/password validation, OAuth provider gating, unconfigured sign-in state, field validation before Supabase, sign-in success/error and safe fallback redirect, signed-out notice, proxy behavior with unconfigured/auth-unavailable/unauthenticated/authenticated sessions, guest `/chat` access and hostile `next` handling.
+
+Training coverage (`training/tests/test_forge_tooling.py`, 7 tests; `training/tests/test_forge_safety.py`, 3 tests): pinned base-model registry and licence metadata, shipped config validation and unsafe overrides (method, ONNX export, revision, licence acceptance, output traversal, sequence length), hardware verdict cases, dataset preparation with hashed splits/redaction/cleanup and unlicensed rejection, benchmark structure/scoring/comparison, model-card sections and stable checksums, CLI `list-base-models`, `validate-config` and refusal of `launch-train`/`train_sft.py` without confirmation.
+
+Not covered locally (still open at audit time):
+
+- Real Supabase sign-in, email confirmation, password reset, OAuth callback and session refresh (no Supabase public credentials set).
+- Real PostgreSQL migration/RLS execution (no `psql` or Docker here); the 18 skipped tests include all PostgreSQL suites. Run them with `TEST_DATABASE_URL` in CI (`postgres-phase11` job) or a disposable PostgreSQL instance.
+- Docker image build (Docker absent).
+- Unsloth training and live GPU evaluation (no CUDA GPU, Python 3.14 host, training libraries not installed).
+- Real-browser visual QA of authenticated workspace screens (onboarding, dashboard, projects, Prompt Studio, Workflow Studio, Memory, Library, Forge) and their modals; Chrome 159 checks covered auth forms, unconfigured protected states and guest chat only.

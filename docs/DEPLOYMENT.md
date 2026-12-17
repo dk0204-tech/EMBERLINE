@@ -20,13 +20,14 @@ This guide deploys Emberline with free-first services. Steps are ordered so each
    `postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`
    Set `DATABASE_URL` to this value. The backend converts `postgresql://` to `postgresql+asyncpg://`.
 4. In **Authentication → Providers**, keep Email enabled. For quick testing, turn off "Confirm email"; for a public deployment, keep confirmation on and configure the site URL.
-5. In **Authentication → URL Configuration**, set Site URL to your Vercel URL and add `https://<your-vercel-domain>/**` to redirect URLs.
+5. In **Authentication → URL Configuration**, set Site URL to your Vercel URL and add `https://<your-vercel-domain>/**` to redirect URLs. For Phase 11 auth flows, also allow `<site>/auth/callback` and `<site>/auth/confirm` and `<site>/reset-password` as redirect URLs. Email confirmation uses `/auth/confirm`.
+6. OAuth is optional. In **Authentication → Providers**, enable only the providers you configure, then set `NEXT_PUBLIC_AUTH_OAUTH_PROVIDERS=google` and/or `github` in Vercel. Leave it empty to hide OAuth buttons. No button appears for a provider that is not in that variable.
 
 ## 2. Apply the database migration
 
 1. Open **SQL Editor** in Supabase.
-2. Paste and run `supabase/migrations/0001_init.sql`, then `supabase/migrations/0002_phase2.sql`, then `0003_safety.sql`. Apply the additive feature migrations from `backend/migrations/` in order: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`.
-3. Check **Table Editor**: `profiles`, `conversations`, `messages`, `generated_images`, `user_preferences`, `usage_records`, `documents`, `document_chunks`, `rate_counters`, `audio_transcriptions` exist.
+2. Paste and run `supabase/migrations/0001_init.sql`, then `supabase/migrations/0002_phase2.sql`, then `0003_safety.sql`. Apply the additive feature migrations from `backend/migrations/` in order: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`, `004_phase11_workspace.sql`. Migration 004 is additive, enables RLS on all Phase 11 tables, adds `conversations.project_id` with `ON DELETE SET NULL`, and uses a per-user unique index on `forge_experiments (user_id, run_id)`. Policies require the referenced parent row to belong to the same user. Run the `postgres-phase11` CI job or `backend/tests/test_postgres_phase11.py` against a disposable PostgreSQL 16 database before production to verify Up/Down/Up and RLS.
+3. Check **Table Editor**: `profiles`, `conversations`, `messages`, `generated_images`, `user_preferences`, `usage_records`, `documents`, `document_chunks`, `rate_counters`, `audio_transcriptions`, plus Phase 11 tables `workspaces`, `projects`, `project_documents`, `memory_entries`, `saved_prompts`, `prompt_versions`, `workflows`, `workflow_steps`, `workflow_runs`, `workflow_run_steps`, `forge_datasets`, `forge_experiments`, `forge_evaluations`, `forge_artifacts` exist.
 4. Check **Storage**: create a **private** `generated-images` bucket if the migration did not, with the owner-only policies from `0002_phase2.sql`.
 5. Check **Authentication → Policies**: RLS is enabled on every table with owner-only policies.
 6. Verify `generated_images` has no base64 column; images are metadata plus a Storage path.
@@ -255,3 +256,11 @@ If Docker is not installed locally, Render builds the same Dockerfile.
 - It does not run audio models locally in the browser or the backend.
 - It does not put the Supabase service-role key in the browser.
 - It does not claim a feature works until you verify it with your own credentials.
+
+## 13. Phase 11 authentication and training notes
+
+- Frontend env: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and optional `NEXT_PUBLIC_AUTH_OAUTH_PROVIDERS` (subset of `google,github`). Do not add the backend service-role key or `DATABASE_URL` to Vercel.
+- Protected pages are `/home`, `/projects`, `/prompts`, `/workflows`, `/memory`, `/library`, `/account`, `/forge`, `/onboarding`. `/chat` remains available to guests.
+- If the Supabase public env vars are empty, the UI shows an explicit "Authentication is not configured" state. It does not fake sign-in.
+- Model Forge training is not deployed to Render or Vercel. It runs only on a separate external NVIDIA CUDA GPU host with Python 3.10–3.12, at least 8 GB VRAM (16 GB+ recommended), 16 GB RAM and 15 GB free disk. Follow `training/README.md`; install training requirements only in that isolated environment.
+- No training job starts automatically. The backend stores only metadata, dataset entries, run/evaluation records and artifact checksums; it never stores model binaries and never replaces `dk_alpha`, `dk_beta`, `dk_gamma` or `dk_delta` automatically.

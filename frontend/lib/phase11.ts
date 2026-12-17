@@ -1,4 +1,4 @@
-import type { ConversationSummary, DocumentSummary } from './types';
+import type { DocumentSummary } from './types';
 
 export interface WorkspaceInfo {
   id: string;
@@ -280,6 +280,8 @@ export interface ForgeArtifact {
   release_state: string;
   runtime_compatible: boolean;
   browser_compatible: boolean;
+  runtime_verified?: boolean;
+  runtime_verification_note?: string;
   inference_format: string;
   promoted_by: string | null;
   release_history: { action: string; by?: string; at?: string; note?: string; reason?: string }[];

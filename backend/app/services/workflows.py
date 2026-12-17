@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from datetime import datetime, timezone
 from typing import Any
 
@@ -70,6 +70,14 @@ def validate_steps(steps: list[dict[str, Any]]) -> None:
                 f"Step {index + 1} can only take input from an earlier step (0 to {index - 1}).",
                 400,
             )
+    for index, step in enumerate(steps):
+        model = step.get("model")
+        if not isinstance(model, str) or not model.strip():
+            raise AppError(
+                "workflow_model_required",
+                f"Step {index + 1} must choose an explicit model. Server-default execution is not allowed.",
+                400,
+            )
 
 
 def _now() -> datetime:
@@ -123,9 +131,29 @@ def _step_prompt(
     return f"{instruction}\n\n---\n{header}:\n{source}"
 
 
+async def _watch_for_cancel(run_id: str, cancel: asyncio.Event) -> None:
+    """Poll the persisted cancel flag so a cancel from another worker is seen."""
+    while not cancel.is_set():
+        try:
+            async with session_scope() as session:
+                run = await session.get(WorkflowRun, run_id)
+                if run is None or run.cancel_requested or run.status not in {"queued", "running"}:
+                    cancel.set()
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - local cancel still works if a poll fails
+            logger.debug("workflow_cancel_poll_failed run=%s", run_id)
+        try:
+            await asyncio.wait_for(cancel.wait(), timeout=0.2)
+        except asyncio.TimeoutError:
+            continue
+
+
 async def execute_workflow_run(run_id: str, router: Any) -> None:
     """Execute a queued run step by step and persist real results."""
     cancel = cancel_event_for(run_id)
+    watcher = asyncio.create_task(_watch_for_cancel(run_id, cancel))
     outputs: dict[int, str] = {}
     try:
         async with session_scope() as session:
@@ -226,11 +254,42 @@ async def execute_workflow_run(run_id: str, router: Any) -> None:
                     stream = provider.stream_response(plan.turns, remote_model, DEFAULT_SYSTEM_PROMPT)
                 cancelled = False
                 async with aclosing(stream) as stream_it:
-                    async for delta in stream_it:
-                        if cancel.is_set():
-                            cancelled = True
-                            break
-                        parts.append(delta)
+                    iterator = stream_it.__aiter__()
+                    pending: asyncio.Task[Any] | None = None
+                    try:
+                        while True:
+                            if cancel.is_set():
+                                cancelled = True
+                                break
+                            if pending is None:
+                                pending = asyncio.create_task(anext(iterator))
+                            wait_cancel = asyncio.create_task(cancel.wait())
+                            try:
+                                done, _ = await asyncio.wait(
+                                    {pending, wait_cancel}, return_when=asyncio.FIRST_COMPLETED
+                                )
+                            finally:
+                                wait_cancel.cancel()
+                                with suppress(asyncio.CancelledError):
+                                    await wait_cancel
+                            if pending not in done:
+                                cancelled = True
+                                break
+                            task = pending
+                            pending = None
+                            try:
+                                delta = task.result()
+                            except StopAsyncIteration:
+                                break
+                            if cancel.is_set():
+                                cancelled = True
+                                break
+                            parts.append(delta)
+                    finally:
+                        if pending is not None:
+                            pending.cancel()
+                            with suppress(asyncio.CancelledError, StopAsyncIteration):
+                                await pending
                 if cancelled or cancel.is_set():
                     async with session_scope() as session:
                         if step_row is not None:
@@ -283,6 +342,9 @@ async def execute_workflow_run(run_id: str, router: Any) -> None:
         logger.warning("workflow_run_failed run=%s error=%s", run_id, type(exc).__name__)
         await _finish_failed(run_id, [], 0, "The workflow failed. Check the model and try again.", cancelled=False)
     finally:
+        watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await watcher
         clear_cancel(run_id)
 
 

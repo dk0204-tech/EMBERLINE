@@ -7,6 +7,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.services.forge import artifact_uri_valid
+
 
 def _clean_name(value: str) -> str:
     clean = " ".join(value.split())
@@ -332,6 +334,25 @@ class ArtifactCreate(BaseModel):
     runtime_compatible: bool = False
     browser_compatible: bool = False
     inference_format: Literal["adapter", "merged", "onnx", "gguf", "unknown"] = "unknown"
+
+    @field_validator("artifact_uri")
+    @classmethod
+    def validate_artifact_uri(cls, value: str) -> str:
+        clean = value.strip()
+        if not artifact_uri_valid(clean):
+            raise ValueError(
+                "Use a metadata URI with scheme s3://, gs://, https:// or local://artifacts/... "
+                "and no credentials, whitespace or traversal segments."
+            )
+        return clean
+
+    @field_validator("base_revision")
+    @classmethod
+    def validate_base_revision(cls, value: str) -> str:
+        clean = value.strip()
+        if len(clean) not in {40, 64} or any(ch not in "0123456789abcdef" for ch in clean):
+            raise ValueError("Use a full lowercase git commit revision.")
+        return clean
 
 
 class PromotionRequest(BaseModel):

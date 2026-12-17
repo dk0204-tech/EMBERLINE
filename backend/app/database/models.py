@@ -558,7 +558,7 @@ class ForgeExperiment(Base):
     user_id: Mapped[str] = mapped_column(
         Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
     )
-    run_id: Mapped[str] = mapped_column(String(100), unique=True)
+    run_id: Mapped[str] = mapped_column(String(100))
     name: Mapped[str] = mapped_column(String(160))
     base_model: Mapped[str] = mapped_column(String(200))
     base_revision: Mapped[str] = mapped_column(String(64))
@@ -579,7 +579,10 @@ class ForgeExperiment(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    __table_args__ = (Index("ix_forge_experiments_user_created", "user_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_forge_experiments_user_created", "user_id", "created_at"),
+        Index("uq_forge_experiments_user_run", "user_id", "run_id", unique=True),
+    )
 
 
 class ForgeEvaluation(Base):

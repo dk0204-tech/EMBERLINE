@@ -160,7 +160,7 @@ CREATE INDEX IF NOT EXISTS ix_forge_datasets_user_updated ON forge_datasets (use
 CREATE TABLE IF NOT EXISTS forge_experiments (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-    run_id VARCHAR(100) NOT NULL UNIQUE,
+    run_id VARCHAR(100) NOT NULL,
     name TEXT NOT NULL,
     base_model TEXT NOT NULL,
     base_revision VARCHAR(64) NOT NULL,
@@ -180,6 +180,7 @@ CREATE TABLE IF NOT EXISTS forge_experiments (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ix_forge_experiments_user_created ON forge_experiments (user_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_forge_experiments_user_run ON forge_experiments (user_id, run_id);
 
 CREATE TABLE IF NOT EXISTS forge_evaluations (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -253,7 +254,10 @@ CREATE POLICY projects_owner_all ON projects FOR ALL
 
 DROP POLICY IF EXISTS project_documents_owner_all ON project_documents;
 CREATE POLICY project_documents_owner_all ON project_documents FOR ALL
-    USING (EXISTS (SELECT 1 FROM projects p WHERE p.id = project_documents.project_id AND p.user_id = (SELECT auth.uid())::uuid))
+    USING (
+        EXISTS (SELECT 1 FROM projects p WHERE p.id = project_documents.project_id AND p.user_id = (SELECT auth.uid())::uuid)
+        AND EXISTS (SELECT 1 FROM documents d WHERE d.id = project_documents.document_id AND d.user_id = (SELECT auth.uid())::uuid)
+    )
     WITH CHECK (
         EXISTS (SELECT 1 FROM projects p WHERE p.id = project_documents.project_id AND p.user_id = (SELECT auth.uid())::uuid)
         AND EXISTS (SELECT 1 FROM documents d WHERE d.id = project_documents.document_id AND d.user_id = (SELECT auth.uid())::uuid)
@@ -261,7 +265,14 @@ CREATE POLICY project_documents_owner_all ON project_documents FOR ALL
 
 DROP POLICY IF EXISTS memory_entries_owner_all ON memory_entries;
 CREATE POLICY memory_entries_owner_all ON memory_entries FOR ALL
-    USING (user_id = (SELECT auth.uid())::uuid) WITH CHECK (user_id = (SELECT auth.uid())::uuid);
+    USING (
+        user_id = (SELECT auth.uid())::uuid
+        AND (project_id IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.id = memory_entries.project_id AND p.user_id = (SELECT auth.uid())::uuid))
+    )
+    WITH CHECK (
+        user_id = (SELECT auth.uid())::uuid
+        AND (project_id IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.id = memory_entries.project_id AND p.user_id = (SELECT auth.uid())::uuid))
+    );
 
 DROP POLICY IF EXISTS saved_prompts_owner_all ON saved_prompts;
 CREATE POLICY saved_prompts_owner_all ON saved_prompts FOR ALL
@@ -283,7 +294,14 @@ CREATE POLICY workflow_steps_owner_all ON workflow_steps FOR ALL
 
 DROP POLICY IF EXISTS workflow_runs_owner_all ON workflow_runs;
 CREATE POLICY workflow_runs_owner_all ON workflow_runs FOR ALL
-    USING (user_id = (SELECT auth.uid())::uuid) WITH CHECK (user_id = (SELECT auth.uid())::uuid);
+    USING (
+        user_id = (SELECT auth.uid())::uuid
+        AND EXISTS (SELECT 1 FROM workflows w WHERE w.id = workflow_runs.workflow_id AND w.user_id = (SELECT auth.uid())::uuid)
+    )
+    WITH CHECK (
+        user_id = (SELECT auth.uid())::uuid
+        AND EXISTS (SELECT 1 FROM workflows w WHERE w.id = workflow_runs.workflow_id AND w.user_id = (SELECT auth.uid())::uuid)
+    );
 
 DROP POLICY IF EXISTS workflow_run_steps_owner_all ON workflow_run_steps;
 CREATE POLICY workflow_run_steps_owner_all ON workflow_run_steps FOR ALL
@@ -296,15 +314,38 @@ CREATE POLICY forge_datasets_owner_all ON forge_datasets FOR ALL
 
 DROP POLICY IF EXISTS forge_experiments_owner_all ON forge_experiments;
 CREATE POLICY forge_experiments_owner_all ON forge_experiments FOR ALL
-    USING (user_id = (SELECT auth.uid())::uuid) WITH CHECK (user_id = (SELECT auth.uid())::uuid);
+    USING (
+        user_id = (SELECT auth.uid())::uuid
+        AND (dataset_id IS NULL OR EXISTS (SELECT 1 FROM forge_datasets d WHERE d.id = forge_experiments.dataset_id AND d.user_id = (SELECT auth.uid())::uuid))
+    )
+    WITH CHECK (
+        user_id = (SELECT auth.uid())::uuid
+        AND (dataset_id IS NULL OR EXISTS (SELECT 1 FROM forge_datasets d WHERE d.id = forge_experiments.dataset_id AND d.user_id = (SELECT auth.uid())::uuid))
+    );
 
 DROP POLICY IF EXISTS forge_evaluations_owner_all ON forge_evaluations;
 CREATE POLICY forge_evaluations_owner_all ON forge_evaluations FOR ALL
-    USING (user_id = (SELECT auth.uid())::uuid) WITH CHECK (user_id = (SELECT auth.uid())::uuid);
+    USING (
+        user_id = (SELECT auth.uid())::uuid
+        AND (experiment_id IS NULL OR EXISTS (SELECT 1 FROM forge_experiments e WHERE e.id = forge_evaluations.experiment_id AND e.user_id = (SELECT auth.uid())::uuid))
+    )
+    WITH CHECK (
+        user_id = (SELECT auth.uid())::uuid
+        AND (experiment_id IS NULL OR EXISTS (SELECT 1 FROM forge_experiments e WHERE e.id = forge_evaluations.experiment_id AND e.user_id = (SELECT auth.uid())::uuid))
+    );
 
 DROP POLICY IF EXISTS forge_artifacts_owner_all ON forge_artifacts;
 CREATE POLICY forge_artifacts_owner_all ON forge_artifacts FOR ALL
-    USING (user_id = (SELECT auth.uid())::uuid) WITH CHECK (user_id = (SELECT auth.uid())::uuid);
+    USING (
+        user_id = (SELECT auth.uid())::uuid
+        AND (experiment_id IS NULL OR EXISTS (SELECT 1 FROM forge_experiments e WHERE e.id = forge_artifacts.experiment_id AND e.user_id = (SELECT auth.uid())::uuid))
+        AND (evaluation_id IS NULL OR EXISTS (SELECT 1 FROM forge_evaluations ev WHERE ev.id = forge_artifacts.evaluation_id AND ev.user_id = (SELECT auth.uid())::uuid))
+    )
+    WITH CHECK (
+        user_id = (SELECT auth.uid())::uuid
+        AND (experiment_id IS NULL OR EXISTS (SELECT 1 FROM forge_experiments e WHERE e.id = forge_artifacts.experiment_id AND e.user_id = (SELECT auth.uid())::uuid))
+        AND (evaluation_id IS NULL OR EXISTS (SELECT 1 FROM forge_evaluations ev WHERE ev.id = forge_artifacts.evaluation_id AND ev.user_id = (SELECT auth.uid())::uuid))
+    );
 
 -- +goose Down
 DROP TABLE IF EXISTS forge_artifacts;

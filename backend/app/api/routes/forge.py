@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from fastapi.responses import Response
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthUser, user_required
@@ -167,6 +168,11 @@ def artifact_payload(row: ForgeArtifact, gate: list[str] | None = None) -> dict[
         "release_state": row.release_state,
         "runtime_compatible": bool(row.runtime_compatible),
         "browser_compatible": bool(row.browser_compatible),
+        "runtime_verified": False,
+        "runtime_verification_note": (
+            "Metadata record only. The backend never downloads or loads artifacts, so promotion "
+            "does not prove runtime or browser execution."
+        ),
         "inference_format": row.inference_format,
         "promoted_by": row.promoted_by,
         "release_history": row.release_history or [],
@@ -512,10 +518,14 @@ async def register_experiment(
             400,
         )
     existing = (
-        await session.execute(select(ForgeExperiment).where(ForgeExperiment.run_id == payload.run_id))
+        await session.execute(
+            select(ForgeExperiment).where(
+                ForgeExperiment.user_id == user.id, ForgeExperiment.run_id == payload.run_id
+            )
+        )
     ).scalar_one_or_none()
     if existing is not None:
-        raise AppError("run_exists", "An experiment with this run id already exists.", 409)
+        raise AppError("run_exists", "An experiment with this run id already exists in your workspace.", 409)
     dataset_id = None
     dataset_version = payload.dataset_version
     dataset_hash = payload.dataset_hash
@@ -554,7 +564,13 @@ async def register_experiment(
         finished_at=now if payload.status in {"completed", "failed", "cancelled"} else None,
     )
     session.add(experiment)
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise AppError(
+            "run_exists", "An experiment with this run id already exists in your workspace.", 409
+        ) from exc
     await session.refresh(experiment)
     return experiment_payload(experiment)
 
@@ -595,9 +611,21 @@ async def register_evaluation(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, object]:
     await ensure_profile_row(session, user.id, user.email)
+    if payload.candidate_model in CURATED_IDENTITIES:
+        raise AppError(
+            "curated_identity_protected",
+            "An evaluation cannot target or replace a curated dk_* identity.",
+            400,
+        )
     experiment_id = None
     if payload.experiment_id:
         experiment = await _owned_experiment(session, payload.experiment_id, user.id)
+        if payload.base_model != experiment.base_model:
+            raise AppError(
+                "evaluation_base_mismatch",
+                "The evaluation base model does not match the linked experiment.",
+                400,
+            )
         experiment_id = experiment.id
     evaluated = evaluate_categories(
         payload.category_results, payload.results, payload.regression_flags
@@ -643,15 +671,27 @@ async def get_evaluation(
 # ---------------------------------------------------------------- artifacts
 
 
-async def _artifact_with_gate(
+async def _artifact_gate_records(
     session: AsyncSession, artifact: ForgeArtifact, user_id: str
-) -> dict[str, Any]:
+) -> tuple[ForgeExperiment | None, ForgeEvaluation | None]:
+    experiment = None
+    if artifact.experiment_id:
+        candidate = await session.get(ForgeExperiment, artifact.experiment_id)
+        if candidate is not None and candidate.user_id == user_id:
+            experiment = candidate
     evaluation = None
     if artifact.evaluation_id:
         candidate = await session.get(ForgeEvaluation, artifact.evaluation_id)
         if candidate is not None and candidate.user_id == user_id:
             evaluation = candidate
-    return artifact_payload(artifact, promotion_gate(artifact, evaluation))
+    return experiment, evaluation
+
+
+async def _artifact_with_gate(
+    session: AsyncSession, artifact: ForgeArtifact, user_id: str
+) -> dict[str, Any]:
+    experiment, evaluation = await _artifact_gate_records(session, artifact, user_id)
+    return artifact_payload(artifact, promotion_gate(artifact, evaluation, experiment))
 
 
 @router.get("/artifacts")
@@ -691,16 +731,41 @@ async def register_artifact(
     evaluation = None
     if payload.evaluation_id:
         evaluation = await _owned_evaluation(session, payload.evaluation_id, user.id)
-    lineage = dict(payload.lineage or {})
     if experiment is not None:
-        lineage.setdefault("base_model", experiment.base_model)
-        lineage.setdefault("base_revision", experiment.base_revision)
-        lineage.setdefault("run_id", experiment.run_id)
-        lineage.setdefault("dataset_hash", experiment.dataset_hash or "")
+        if payload.base_model != experiment.base_model or payload.base_revision != experiment.base_revision:
+            raise AppError(
+                "artifact_base_mismatch",
+                "The artifact base model and revision must match the linked experiment.",
+                400,
+            )
+    if evaluation is not None:
+        if payload.base_model != evaluation.base_model:
+            raise AppError(
+                "evaluation_base_mismatch",
+                "The artifact base model does not match the linked evaluation.",
+                400,
+            )
+        if experiment is not None and evaluation.experiment_id != experiment.id:
+            raise AppError(
+                "evaluation_lineage_mismatch",
+                "The linked evaluation belongs to a different experiment.",
+                400,
+            )
+    # Core lineage is derived only from the owned experiment record. Client
+    # supplied values cannot override it, and an unlinked artifact has no
+    # verifiable lineage (and therefore cannot pass the promotion gate).
+    if experiment is not None:
         config = experiment.config if isinstance(experiment.config, dict) else {}
-        lineage.setdefault("training_method", str(config.get("method") or "qlora_sft"))
-    lineage.setdefault("base_model", payload.base_model)
-    lineage.setdefault("base_revision", payload.base_revision)
+        lineage = {
+            **(payload.lineage or {}),
+            "base_model": experiment.base_model,
+            "base_revision": experiment.base_revision,
+            "run_id": experiment.run_id,
+            "dataset_hash": experiment.dataset_hash or "",
+            "training_method": str(config.get("method") or "qlora_sft"),
+        }
+    else:
+        lineage = {}
     artifact = ForgeArtifact(
         user_id=user.id,
         experiment_id=experiment.id if experiment else None,
@@ -755,12 +820,8 @@ async def promote_artifact(
             "Promotion requires explicit human approval. Set confirm=true after review.",
             400,
         )
-    evaluation = None
-    if artifact.evaluation_id:
-        candidate = await session.get(ForgeEvaluation, artifact.evaluation_id)
-        if candidate is not None and candidate.user_id == user.id:
-            evaluation = candidate
-    missing = promotion_gate(artifact, evaluation)
+    experiment, evaluation = await _artifact_gate_records(session, artifact, user.id)
+    missing = promotion_gate(artifact, evaluation, experiment)
     if missing:
         raise AppError(
             "promotion_gate_failed",

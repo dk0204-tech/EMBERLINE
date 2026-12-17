@@ -189,10 +189,17 @@ async def start_run(
     await enforce_rate(request, user.id, "chat")
     workflow = await owned_workflow(session, workflow_id, user.id)
     steps = await _load_steps(session, workflow.id)
-    if not steps:
-        raise AppError("workflow_steps_required", "Add at least one step before starting.", 400)
-    if len(steps) > workflow_service.MAX_WORKFLOW_STEPS:
-        raise AppError("too_many_workflow_steps", "The workflow has too many steps.", 400)
+    workflow_service.validate_steps(
+        [
+            {
+                "title": step.title,
+                "instruction": step.instruction,
+                "model": step.model,
+                "input_from": step.input_from,
+            }
+            for step in steps
+        ]
+    )
     active = (
         await session.execute(
             select(WorkflowRun).where(

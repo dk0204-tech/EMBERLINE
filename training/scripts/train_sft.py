@@ -25,7 +25,9 @@ from forge_kit.datasets import load_jsonl  # noqa: E402
 from forge_kit.hardware import hardware_report  # noqa: E402
 from forge_kit.runs import (  # noqa: E402
     append_event,
+    ensure_within,
     new_run_record,
+    validate_run_id,
     write_run_record,
 )
 
@@ -82,7 +84,11 @@ def main(argv: list[str] | None = None) -> int:
         print("Hardware is not suitable. Stopped before any model download.", file=sys.stderr)
         return 2
 
-    dataset_dir = Path(args.dataset_dir)
+    try:
+        dataset_dir = ensure_within(args.dataset_dir, ROOT / "datasets", label="dataset directory")
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     manifest_path = dataset_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
     train_path = dataset_dir / "train.jsonl"
@@ -106,6 +112,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     run_id = args.run_id or f"{config.get('run_name', 'run')}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    try:
+        run_id = validate_run_id(run_id)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     record = new_run_record(
         run_id=run_id,
         name=str(config.get("run_name") or run_id),
@@ -127,12 +138,15 @@ def main(argv: list[str] | None = None) -> int:
     append_event(run_id, {"type": "started", "base_model": record["base_model"]})
 
     try:
-        tokenizer, model = FastLanguageModel.from_pretrained(
+        # The base model and revision come only from the validated registry.
+        # Transformers remote code execution is left disabled (default False).
+        model, tokenizer = FastLanguageModel.from_pretrained(
             model_name=record["base_model"],
             revision=record["base_revision"],
             max_seq_length=int(config["max_seq_length"]),
             load_in_4bit=bool(config.get("load_in_4bit", True)),
             dtype=None,
+            trust_remote_code=False,
         )
         if not getattr(tokenizer, "chat_template", None):
             raise RuntimeError("The base model tokenizer has no chat template.")

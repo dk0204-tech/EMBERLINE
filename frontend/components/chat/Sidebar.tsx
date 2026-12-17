@@ -5,8 +5,14 @@ import { useState } from 'react';
 import {
   AudioLines,
   Boxes,
+  Brain,
   Check,
+  FileText,
+  FlaskConical,
+  FolderKanban,
+  Home,
   Image as ImageIcon,
+  Library,
   LogIn,
   LogOut,
   MessageSquarePlus,
@@ -14,6 +20,7 @@ import {
   Search,
   Settings,
   Trash2,
+  Workflow,
   X,
 } from 'lucide-react';
 import { brand } from '@/lib/brand';
@@ -63,7 +70,7 @@ export function Sidebar({
       {open ? <div className="overlay !z-20 md:hidden" onClick={onClose} aria-hidden="true" /> : null}
       <aside className={`sidebar ${open ? 'open' : ''}`} aria-label="Conversation sidebar">
         <div className="sidebar-head">
-          <Link href="/" className="brand-link" aria-label={`${brand.name} home`}>
+          <Link href={userEmail ? '/home' : '/'} className="brand-link" aria-label={`${brand.name} home`}>
             <BrandMark size={24} />
             <span>{brand.name}</span>
           </Link>
@@ -170,9 +177,37 @@ export function Sidebar({
         </div>
 
         <div className="border-t border-[var(--hairline-soft)] p-2">
+          <Link href="/home" className="side-link">
+            <Home size={15} />
+            Home
+          </Link>
+          <Link href="/projects" className="side-link">
+            <FolderKanban size={15} />
+            Projects
+          </Link>
+          <Link href="/prompts" className="side-link">
+            <FileText size={15} />
+            Prompt Studio
+          </Link>
+          <Link href="/workflows" className="side-link">
+            <Workflow size={15} />
+            Workflow Studio
+          </Link>
+          <Link href="/library" className="side-link">
+            <Library size={15} />
+            Knowledge Library
+          </Link>
+          <Link href="/memory" className="side-link">
+            <Brain size={15} />
+            Memory
+          </Link>
           <Link href="/models" className="side-link">
             <Boxes size={15} />
             Model Hub
+          </Link>
+          <Link href="/forge" className="side-link">
+            <FlaskConical size={15} />
+            Model Forge
           </Link>
           <Link href="/images" className="side-link">
             <ImageIcon size={15} />

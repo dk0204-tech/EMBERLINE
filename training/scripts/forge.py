@@ -31,9 +31,12 @@ from forge_kit.hardware import hardware_report  # noqa: E402
 from forge_kit.runs import (  # noqa: E402
     checksum_path,
     build_model_card,
+    ensure_within,
     list_run_records,
     read_run_record,
+    run_dir,
     runs_dir,
+    validate_run_id,
 )
 from app.services.forge_datasets import (  # noqa: E402
     build_quality_report,
@@ -118,7 +121,11 @@ def cmd_launch_train(args: argparse.Namespace) -> int:
         _print_json(hardware["verdict"])
         print("Hardware is not suitable. No weights were downloaded.", file=sys.stderr)
         return 2
-    dataset_dir = Path(args.dataset_dir)
+    try:
+        dataset_dir = ensure_within(args.dataset_dir, ROOT / "datasets", label="dataset directory")
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     if not (dataset_dir / "manifest.json").exists() and not args.allow_missing_manifest:
         print(
             "Dataset manifest.json not found in the dataset directory. "
@@ -162,29 +169,49 @@ def cmd_list_runs(_: argparse.Namespace) -> int:
 
 
 def cmd_evaluate_run(args: argparse.Namespace) -> int:
-    record = read_run_record(args.run_id)
-    report = benchmark_structure_report(args.benchmark)
+    try:
+        record = read_run_record(args.run_id)
+        report = benchmark_structure_report(args.benchmark)
+    except (FileNotFoundError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     report["run_id"] = record.get("run_id")
     report["run_status"] = record.get("status")
-    if args.live:
-        if not args.confirm_live:
-            print(
-                "Live evaluation needs --confirm-live. Offline benchmark checks do not measure accuracy.",
-                file=sys.stderr,
-            )
-            return 2
-        from forge_kit.evaluate import live_evaluate
+    try:
+        if args.live:
+            if not args.confirm_live:
+                print(
+                    "Live evaluation needs --confirm-live. Offline benchmark checks do not measure accuracy.",
+                    file=sys.stderr,
+                )
+                return 2
+            adapter_path = None
+            if args.adapter_path:
+                adapter_path = str(
+                    ensure_within(args.adapter_path, ROOT / "artifacts", label="adapter path")
+                )
+                if not Path(adapter_path).exists():
+                    print("Adapter path not found.", file=sys.stderr)
+                    return 2
+            from forge_kit.evaluate import live_evaluate
 
-        live = live_evaluate(
-            model_path=str(record["base_model"]),
-            model_revision=str(record.get("base_revision") or "") or None,
-            base_model=str(record["base_model"]),
-            adapter_path=args.adapter_path,
-            benchmark_path=args.benchmark,
+            live = live_evaluate(
+                model_path=str(record["base_model"]),
+                model_revision=str(record.get("base_revision") or "") or None,
+                base_model=str(record["base_model"]),
+                adapter_path=adapter_path,
+                benchmark_path=args.benchmark,
+            )
+            report = live
+            report["run_id"] = record.get("run_id")
+        output = (
+            ensure_within(args.output, ROOT / "reports", label="evaluation report path")
+            if args.output
+            else ROOT / "reports" / f"{validate_run_id(str(args.run_id))}-evaluation.json"
         )
-        report = live
-        report["run_id"] = record.get("run_id")
-    output = Path(args.output) if args.output else ROOT / "reports" / f"{args.run_id}-evaluation.json"
+    except (ValueError, RuntimeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2), encoding="utf-8")
     for line in format_report_lines(report):
@@ -203,11 +230,16 @@ def cmd_compare(args: argparse.Namespace) -> int:
 
 
 def cmd_export_adapter(args: argparse.Namespace) -> int:
+    try:
+        target_dir = run_dir(args.run_id)
+        source = ensure_within(args.adapter_path, ROOT / "artifacts", label="adapter path")
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     source = Path(args.adapter_path)
     if not source.exists():
         print(f"Adapter path not found: {source}", file=sys.stderr)
         return 2
-    target_dir = runs_dir() / args.run_id
     target_dir.mkdir(parents=True, exist_ok=True)
     checksum = checksum_path(source)
     manifest = {
@@ -223,12 +255,20 @@ def cmd_export_adapter(args: argparse.Namespace) -> int:
 
 
 def cmd_register_artifact(args: argparse.Namespace) -> int:
-    record = read_run_record(args.run_id)
     try:
-        checksum = args.checksum or checksum_path(args.artifact_path)
-    except FileNotFoundError as exc:
+        record = read_run_record(args.run_id)
+        artifact_path = ensure_within(
+            args.artifact_path, ROOT / "artifacts", label="artifact path"
+        )
+        checksum = args.checksum or checksum_path(artifact_path)
+    except (FileNotFoundError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    if args.artifact_uri:
+        artifact_uri = args.artifact_uri
+    else:
+        relative = artifact_path.relative_to((ROOT / "artifacts").resolve()).as_posix()
+        artifact_uri = "local://artifacts/" + relative
     identity = args.identity or "emberline:dk_delta-sft-candidate"
     if identity in {"dk_alpha", "dk_beta", "dk_gamma", "dk_delta"}:
         print("A candidate cannot use a curated dk_* identity.", file=sys.stderr)
@@ -246,7 +286,7 @@ def cmd_register_artifact(args: argparse.Namespace) -> int:
         "version": args.version,
         "base_model": record["base_model"],
         "base_revision": record["base_revision"],
-        "artifact_uri": args.artifact_path,
+        "artifact_uri": artifact_uri,
         "checksum_sha256": checksum,
         "license": args.license,
         "license_verified": args.license_verified,
@@ -263,7 +303,7 @@ def cmd_register_artifact(args: argparse.Namespace) -> int:
         "browser_compatible": args.browser_compatible,
         "inference_format": args.inference_format,
     }
-    local_path = runs_dir() / args.run_id / "artifact-registry.json"
+    local_path = run_dir(args.run_id) / "artifact-registry.json"
     local_path.parent.mkdir(parents=True, exist_ok=True)
     local_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     if not args.api_url:
@@ -365,6 +405,7 @@ def build_parser() -> argparse.ArgumentParser:
     register = sub.add_parser("register-artifact", help="Build a model card and register artifact metadata.")
     register.add_argument("--run-id", required=True)
     register.add_argument("--artifact-path", required=True)
+    register.add_argument("--artifact-uri", default=None, help="Optional metadata URI (s3://, gs://, https:// or local://artifacts/...).")
     register.add_argument("--identity", default="emberline:dk_delta-sft-candidate")
     register.add_argument("--version", default="0.1.0")
     register.add_argument("--kind", default="adapter", choices=["adapter", "merged", "quantized", "onnx", "gguf"])

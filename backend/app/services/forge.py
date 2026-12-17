@@ -3,11 +3,41 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.services.forge_datasets import model_card_sections_ok
 
 REGRESSION_TOLERANCE = 0.05
 CRITICAL_REGRESSION = 0.15
+ALLOWED_ARTIFACT_SCHEMES = {"s3", "gs", "https", "local"}
+
+
+def artifact_uri_valid(value: str | None) -> bool:
+    """Metadata-only artifact location check. The backend never fetches this URI."""
+    if not isinstance(value, str):
+        return False
+    if not value or len(value) > 500 or value != value.strip():
+        return False
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch == "\\" or ch.isspace() for ch in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    scheme = parsed.scheme.lower()
+    if scheme not in ALLOWED_ARTIFACT_SCHEMES:
+        return False
+    if not parsed.netloc or parsed.username or parsed.password:
+        return False
+    if not parsed.path.strip("/"):
+        return False
+    if scheme == "local":
+        if parsed.netloc != "artifacts" or parsed.query or parsed.fragment:
+            return False
+        segments = [segment for segment in parsed.path.split("/") if segment]
+        if any(segment in {".", ".."} for segment in segments):
+            return False
+    return True
 
 
 def evaluate_categories(
@@ -72,15 +102,19 @@ def evaluation_is_promotion_eligible(status: str, evaluated: dict[str, Any]) -> 
     return status == "completed" and bool(evaluated["has_comparison"]) and not evaluated["has_critical_regression"]
 
 
-def promotion_gate(artifact: Any, evaluation: Any | None) -> list[str]:
-    """Return the list of unmet promotion criteria. Empty means eligible."""
+def promotion_gate(artifact: Any, evaluation: Any | None, experiment: Any | None = None) -> list[str]:
+    """Return the list of unmet metadata promotion criteria. Empty means eligible.
+
+    This gate checks registry records only. It never loads an artifact and a
+    promoted record is not a runtime-verified executable model.
+    """
     missing: list[str] = []
-    # 1. Artifacts are valid.
+    # 1. Artifacts are valid metadata records with an allowed, never-fetched URI.
     checksum = str(getattr(artifact, "checksum_sha256", "") or "")
     if (
         len(checksum) != 64
         or any(ch not in "0123456789abcdef" for ch in checksum)
-        or not str(getattr(artifact, "artifact_uri", "") or "").strip()
+        or not artifact_uri_valid(getattr(artifact, "artifact_uri", None))
         or getattr(artifact, "validation_state", "") != "validated"
         or getattr(artifact, "kind", "") not in {"adapter", "merged", "quantized", "onnx", "gguf"}
     ):
@@ -88,12 +122,39 @@ def promotion_gate(artifact: Any, evaluation: Any | None) -> list[str]:
     # 2. Licence is verified.
     if not getattr(artifact, "license_verified", False) or not str(getattr(artifact, "license", "") or "").strip():
         missing.append("license_verified")
-    # 3. Lineage is complete.
+    # 3. Lineage is complete and must match a completed experiment owned by the caller.
     lineage = getattr(artifact, "lineage", None) or {}
     required_lineage = ("base_model", "base_revision", "training_method", "run_id", "dataset_hash")
-    if not isinstance(lineage, dict) or any(not str(lineage.get(key, "") or "").strip() for key in required_lineage):
+    lineage_ok = isinstance(lineage, dict) and all(
+        str(lineage.get(key, "") or "").strip() for key in required_lineage
+    )
+    if lineage_ok:
+        if experiment is None or getattr(experiment, "status", "") != "completed":
+            lineage_ok = False
+        elif str(getattr(artifact, "experiment_id", "") or "") != str(getattr(experiment, "id", "") or ""):
+            lineage_ok = False
+        else:
+            config = getattr(experiment, "config", None)
+            method = str(config.get("method") or "qlora_sft") if isinstance(config, dict) else "qlora_sft"
+            expected = {
+                "base_model": str(getattr(experiment, "base_model", "") or ""),
+                "base_revision": str(getattr(experiment, "base_revision", "") or ""),
+                "run_id": str(getattr(experiment, "run_id", "") or ""),
+                "dataset_hash": str(getattr(experiment, "dataset_hash", "") or ""),
+                "training_method": method,
+            }
+            lineage_ok = all(
+                str(lineage.get(key, "") or "").strip() == expected[key].strip() and bool(expected[key].strip())
+                for key in required_lineage
+            )
+            if lineage_ok:
+                lineage_ok = (
+                    str(getattr(artifact, "base_model", "") or "") == expected["base_model"]
+                    and str(getattr(artifact, "base_revision", "") or "") == expected["base_revision"]
+                )
+    if not lineage_ok:
         missing.append("lineage_complete")
-    # 4. Evaluation is complete and eligible.
+    # 4. Evaluation is complete, eligible and linked to the same experiment and base model.
     if evaluation is None:
         missing.append("evaluation_complete")
     else:
@@ -101,11 +162,17 @@ def promotion_gate(artifact: Any, evaluation: Any | None) -> list[str]:
             missing.append("evaluation_complete")
         if not bool(getattr(evaluation, "promotion_eligible", False)):
             missing.append("evaluation_eligible")
+        if (
+            experiment is None
+            or str(getattr(evaluation, "experiment_id", "") or "") != str(getattr(experiment, "id", "") or "")
+            or str(getattr(evaluation, "base_model", "") or "") != str(getattr(artifact, "base_model", "") or "")
+        ):
+            missing.append("evaluation_lineage")
     # 5. No critical regressions.
     flags = list(getattr(evaluation, "regression_flags", None) or []) if evaluation is not None else []
     if any(str(flag).startswith("critical:") for flag in flags):
         missing.append("no_critical_regressions")
-    # 6. Inference format compatible.
+    # 6. Inference format compatible is a declared metadata flag, not a runtime test.
     if not bool(getattr(artifact, "runtime_compatible", False)) or getattr(artifact, "inference_format", "unknown") == "unknown":
         missing.append("inference_format_compatible")
     # 7. Complete model card.

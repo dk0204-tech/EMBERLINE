@@ -73,6 +73,12 @@ export function OnboardingFlow() {
         .profile(token)
         .then((profile) => {
           if (!active) return;
+          // Returning users who already finished onboarding go straight to
+          // the dashboard instead of seeing the first-time flow again.
+          if (profile.profile.onboarding_completed) {
+            router.replace('/home');
+            return;
+          }
           if (profile.profile.display_name) setDisplayName(profile.profile.display_name);
           if (profile.workspace.name) setWorkspaceName(profile.workspace.name);
           setMode(profile.preferences.default_response_mode || 'balanced');
@@ -83,7 +89,7 @@ export function OnboardingFlow() {
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [token, router]);
 
   const finish = async (skip = false) => {
     if (!token) {

@@ -696,6 +696,7 @@ export function WorkflowStudio() {
                 ) : null}
                 <p className="ws-faint" style={{ marginTop: '0.8rem' }}>
                   Retry resumes from the first unfinished step and keeps completed step outputs; it never repeats completed steps.
+                  An unfinished or failed step may already have reached the model provider before it failed, so retrying can repeat the provider call for that step. Emberline does not guarantee exactly-once external provider execution.
                   Completed, failed, cancelled and interrupted runs are removed after the configured retention period (30 days by default).
                   Active runs are never purged automatically. Select a terminal run to delete it now.
                 </p>

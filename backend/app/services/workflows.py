@@ -13,6 +13,11 @@ time) is marked ``interrupted``. It is never executed automatically a second
 time. An explicit user retry resumes from the first unfinished step and keeps
 completed step outputs, so paid provider calls for completed steps are not
 repeated.
+
+Retry policy: a failed or interrupted step may already have reached the
+external model provider before it failed. An explicit user retry can therefore
+repeat that unfinished step's provider call. Emberline does not guarantee
+exactly-once external provider execution.
 """
 
 from __future__ import annotations
@@ -687,8 +692,9 @@ async def execute_workflow_run(
 
     The claim is atomic and only the lease holder may write run state. Existing
     completed steps are loaded and skipped, so a user retry never repeats an
-    already completed provider call. If the lease is lost, this worker stops
-    without overwriting the recovered state.
+    already completed provider call. Unfinished or failed steps can be repeated
+    on an explicit user retry; no exactly-once external execution is claimed.
+    If the lease is lost, this worker stops without overwriting recovered state.
     """
     settings = get_settings()
     ttl = max(1, int(lease_seconds or settings.workflow_lease_seconds))

@@ -108,9 +108,10 @@ export function LibraryWorkspace() {
           <span className="ws-eyebrow">Knowledge Library</span>
           <h1>Your documents, retrieved with sources.</h1>
           <p>
-            Documents are owned by your account and retrieved with the existing chunking, hybrid
-            ranking and source references. Documents are never shared across accounts. Uploaded
-            files are not added to training datasets.
+            Documents are owned by your account and retrieved with chunking, source references and
+            lexical ranking. Semantic fusion is added only when the server has a configured embedding
+            model; otherwise retrieval stays lexical and reports that method. Documents are never
+            shared across accounts. Uploaded files are not added to training datasets.
           </p>
         </div>
         <div className="ws-row">
@@ -140,7 +141,7 @@ export function LibraryWorkspace() {
         <section className="ws-card">
           <div className="ws-card-head">
             <h2>Search within documents</h2>
-            <span className="ws-badge">Hybrid retrieval</span>
+            <span className="ws-badge">Lexical + optional semantic</span>
           </div>
           <form className="ws-form-stack" onSubmit={runSearch}>
             <div className="ws-field">

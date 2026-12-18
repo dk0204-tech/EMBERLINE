@@ -10,7 +10,8 @@ import type { MemoryEntry, ProjectSummary } from '@/lib/phase11';
 
 export function MemoryWorkspace() {
   const { token, ready } = useAuth();
-  const [enabled, setEnabled] = useState(true);
+  // Memory is off by default until the server profile confirms the user's setting.
+  const [enabled, setEnabled] = useState(false);
   const [entries, setEntries] = useState<MemoryEntry[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -152,7 +153,9 @@ export function MemoryWorkspace() {
       <section className="ws-card" style={{ marginBottom: '1rem' }}>
         <div className="ws-row between">
           <div>
-            <strong style={{ fontSize: '0.88rem' }}>Memory {enabled ? 'enabled' : 'disabled'}</strong>
+            <strong style={{ fontSize: '0.88rem' }}>
+              Memory {loading ? 'loading…' : enabled ? 'enabled' : 'disabled'}
+            </strong>
             <p className="ws-muted">
               When enabled, your saved global notes and the active project&apos;s notes are added to chat
               context with lower priority than system rules. Turn off to exclude all memory from chat.
@@ -165,7 +168,7 @@ export function MemoryWorkspace() {
             aria-pressed={enabled}
             aria-label="Toggle memory"
             onClick={() => void toggleMemory()}
-            disabled={!token}
+            disabled={!token || loading}
           />
         </div>
         <div className="ws-note" style={{ marginTop: '0.8rem' }}>

@@ -148,6 +148,7 @@ class Settings(BaseSettings):
     web_search_max_queries_per_request: int = Field(default=3, ge=1, le=5)
     web_search_max_content_tokens: int = Field(default=6000, ge=256, le=32000)
     web_search_monthly_credit_limit: int = Field(default=1000, ge=1, le=100000)
+    web_search_user_monthly_credit_limit: int = Field(default=0, ge=0, le=100000)
     web_search_rate_limit_per_minute: int = Field(default=10, ge=1, le=120)
     web_search_cache_ttl_seconds: int = Field(default=300, ge=0, le=3600)
     web_search_max_extracted_chars: int = Field(default=12000, ge=500, le=50000)

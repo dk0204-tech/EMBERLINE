@@ -42,6 +42,7 @@ from app.services.web_search.types import (
     WebSearchQuery,
     WebSource,
 )
+from app.services.web_search import usage as usage_state
 from app.services.web_search.usage import web_search_cache, web_search_usage
 
 logger = logging.getLogger("emberline.web_search")
@@ -264,6 +265,20 @@ async def _await_or_cancel(awaitable: Awaitable[Any], cancel: asyncio.Event | No
             task.cancel()
 
 
+def _actual_credits(response: Any, estimated: int) -> tuple[int, str | None]:
+    """Return provider credits when valid, otherwise the documented estimate.
+
+    The reason is stored with the reservation so estimated usage is never
+    silently treated as provider-reported usage.
+    """
+    source = getattr(response, "credits_source", "provider")
+    credits = int(getattr(response, "credits", 0) or 0)
+    reason = getattr(response, "estimate_reason", None)
+    if source == "provider" and credits > 0:
+        return credits, None
+    return max(int(estimated), credits), reason or "provider_usage_missing"
+
+
 def _normalized_url_key(url: str) -> str:
     try:
         parsed = urlsplit(url)
@@ -291,10 +306,23 @@ class WebResearchService:
         self._owns_provider = provider is None
         self.provider: WebSearchProvider = provider or TavilyProvider(settings)
         self.clock = clock
-        # Shared process-local state by default; tests may inject fresh state.
-        self.usage = usage if usage is not None else web_search_usage
-        if usage is None:
-            self.usage.monthly_credit_limit = max(1, int(settings.web_search_monthly_credit_limit))
+        # Durable PostgreSQL accounting is used when configured; otherwise
+        # shared process-local state is used. Tests may inject fresh state.
+        if usage is not None:
+            self.usage = usage
+        else:
+            self.usage = (
+                usage_state.db_web_search_usage
+                if usage_state.db_web_search_usage is not None
+                else web_search_usage
+            )
+            self.usage.monthly_credit_limit = max(
+                1, int(settings.web_search_monthly_credit_limit)
+            )
+            if hasattr(self.usage, "user_monthly_credit_limit"):
+                self.usage.user_monthly_credit_limit = max(
+                    0, int(getattr(settings, "web_search_user_monthly_credit_limit", 0) or 0)
+                )
         self.cache = cache if cache is not None else web_search_cache
 
     @property
@@ -304,6 +332,26 @@ class WebResearchService:
     async def aclose(self) -> None:
         if self._owns_provider:
             await self.provider.aclose()
+
+    async def _reserve_usage(self, credits: int, *, query: str, user_id: str | None) -> Any:
+        value = self.usage.record_reservation(
+            credits, provider=self.provider.name, query=query, user_id=user_id
+        )
+        if inspect.isawaitable(value):
+            value = await value
+        return value
+
+    async def _settle_usage(
+        self, reservation_key: Any, actual_credits: int, *, reason: str | None
+    ) -> None:
+        value = self.usage.settle_reservation(reservation_key, actual_credits, reason=reason)
+        if inspect.isawaitable(value):
+            await value
+
+    async def _rollback_usage(self, reservation_key: Any) -> None:
+        value = self.usage.rollback_reservation(reservation_key)
+        if inspect.isawaitable(value):
+            await value
 
     def _base_result(
         self,
@@ -420,7 +468,8 @@ class WebResearchService:
             misses: list[WebSearchQuery] = []
             for search_query in search_queries:
                 cache_key = (
-                    f"search:{self.provider.name}:{search_query.query}:{search_query.max_results}:"
+                    f"search:{self.provider.name}:{mode}:{user_id or 'guest'}:"
+                    f"{search_query.query}:{search_query.max_results}:"
                     f"{search_query.depth}:{search_query.topic}:{search_query.freshness}:"
                     f"{search_query.start_date}:{search_query.end_date}"
                 )
@@ -445,12 +494,31 @@ class WebResearchService:
                 if cancel is not None and cancel.is_set():
                     raise WebSearchCancelled()
                 estimated = 2 if search_query.depth == "advanced" else 1
-                if not self.usage.can_spend(estimated):
-                    return self._failure(result, "quota_exhausted", error_code="web_search_quota_exhausted")
-                response = await _await_or_cancel(self.provider.search(search_query), cancel)
-                self.usage.record(max(response.credits, estimated), user_id=user_id)
+                try:
+                    reservation_key = await self._reserve_usage(
+                        estimated, query=search_query.query, user_id=user_id
+                    )
+                except AppError as exc:
+                    status = (
+                        "quota_exhausted"
+                        if exc.code == "web_search_quota_exhausted"
+                        else "unavailable"
+                    )
+                    return self._failure(
+                        result, status, error_code=exc.code, message=exc.message
+                    )
+                try:
+                    response = await _await_or_cancel(self.provider.search(search_query), cancel)
+                except BaseException:
+                    await self._rollback_usage(reservation_key)
+                    raise
+                actual_credits, estimate_reason = _actual_credits(response, estimated)
+                await self._settle_usage(
+                    reservation_key, actual_credits, reason=estimate_reason
+                )
                 cache_key = (
-                    f"search:{self.provider.name}:{search_query.query}:{search_query.max_results}:"
+                    f"search:{self.provider.name}:{mode}:{user_id or 'guest'}:"
+                    f"{search_query.query}:{search_query.max_results}:"
                     f"{search_query.depth}:{search_query.topic}:{search_query.freshness}:"
                     f"{search_query.start_date}:{search_query.end_date}"
                 )
@@ -503,7 +571,10 @@ class WebResearchService:
             extraction_cache_misses: list[str] = []
             extracted_by_url: dict[str, ExtractItem] = {}
             for item in safe_candidates:
-                key = f"extract:{self.provider.name}:{extract_depth}:{_normalized_url_key(item.url)}"
+                key = (
+                    f"extract:{self.provider.name}:{mode}:{user_id or 'guest'}:"
+                    f"{extract_depth}:{_normalized_url_key(item.url)}"
+                )
                 hit = self.cache.get(key, self.cache_ttl)
                 if isinstance(hit, ExtractItem):
                     extracted_by_url[item.url] = hit
@@ -518,10 +589,20 @@ class WebResearchService:
                 )
                 est_per_five = 2 if extract_depth == "advanced" else 1
                 estimated_extract = ((len(extraction_cache_misses) + 4) // 5) * est_per_five
-                if not self.usage.can_spend(estimated_extract):
-                    return self._failure(
-                        result, "quota_exhausted", error_code="web_search_quota_exhausted"
+                try:
+                    extract_reservation = await self._reserve_usage(
+                        estimated_extract, query=clean_query, user_id=user_id
                     )
+                except AppError as exc:
+                    status = (
+                        "quota_exhausted"
+                        if exc.code == "web_search_quota_exhausted"
+                        else "unavailable"
+                    )
+                    return self._failure(
+                        result, status, error_code=exc.code, message=exc.message
+                    )
+                extract_response = None
                 try:
                     extract_response = await _await_or_cancel(
                         self.provider.extract(
@@ -532,14 +613,36 @@ class WebResearchService:
                         ),
                         cancel,
                     )
-                    self.usage.record(max(extract_response.credits, estimated_extract), user_id=user_id)
+                except WebSearchCancelled:
+                    await self._rollback_usage(extract_reservation)
+                    raise
+                except ProviderError as exc:
+                    await self._rollback_usage(extract_reservation)
+                    status = _STATUS_BY_CODE.get(exc.code, "failed")
+                    if status in {"quota_exhausted", "auth_failed", "rate_limited", "not_configured"}:
+                        return self._failure(result, status, error_code=exc.code, message=exc.message)
+                    extraction_warning = (
+                        "Page extraction failed; answers use search snippets only. "
+                        "The retrieved search snippets were included as evidence."
+                    )
+                    logger.warning("web_extraction_failed code=%s", exc.code)
+                except BaseException:
+                    await self._rollback_usage(extract_reservation)
+                    raise
+                if extract_response is not None:
+                    actual_extract, extract_reason = _actual_credits(
+                        extract_response, estimated_extract
+                    )
+                    await self._settle_usage(
+                        extract_reservation, actual_extract, reason=extract_reason
+                    )
                     for extracted in extract_response.items:
                         if extracted.url in extraction_cache_misses:
                             extracted_by_url[extracted.url] = extracted
                             if extracted.content:
                                 key = (
-                                    f"extract:{self.provider.name}:{extract_depth}:"
-                                    f"{_normalized_url_key(extracted.url)}"
+                                    f"extract:{self.provider.name}:{mode}:{user_id or 'guest'}:"
+                                    f"{extract_depth}:{_normalized_url_key(extracted.url)}"
                                 )
                                 self.cache.set(key, extracted, self.cache_ttl)
                     if not any(
@@ -549,17 +652,6 @@ class WebResearchService:
                         extraction_warning = (
                             "Page extraction returned no readable content; answers use search snippets only."
                         )
-                except WebSearchCancelled:
-                    raise
-                except ProviderError as exc:
-                    status = _STATUS_BY_CODE.get(exc.code, "failed")
-                    if status in {"quota_exhausted", "auth_failed", "rate_limited", "not_configured"}:
-                        return self._failure(result, status, error_code=exc.code, message=exc.message)
-                    extraction_warning = (
-                        "Page extraction failed; answers use search snippets only. "
-                        "The retrieved search snippets were included as evidence."
-                    )
-                    logger.warning("web_extraction_failed code=%s", exc.code)
 
             # ---------- Stage 4: normalize evidence ----------
             sources: list[WebSource] = []

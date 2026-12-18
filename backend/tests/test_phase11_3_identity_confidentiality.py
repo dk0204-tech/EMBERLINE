@@ -127,11 +127,7 @@ def test_central_product_identity_facts() -> None:
     assert payload["tagline"] == BRAND_TAGLINE == "Intelligence, without boundaries."
     assert payload["description"] == PRODUCT_DESCRIPTION
     assert "independent multimodal ai workspace" in str(payload["description"]).lower()
-    assert CREATOR_ANSWER == (
-        "Emberline was created by Puneeth Ram. It is an independent AI workspace "
-        "built to bring multiple AI models, multimodal capabilities, real-time web "
-        "research and intelligent workflows into one platform."
-    )
+    assert CREATOR_ANSWER == "I was created by Puneeth Ram."
     identities = {item["id"]: item for item in payload["model_identities"]}
     assert set(identities) == {"dk_alpha", "dk_beta", "dk_gamma", "dk_delta"}
     for identity in identities.values():

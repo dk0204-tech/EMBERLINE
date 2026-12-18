@@ -668,6 +668,22 @@ async def test_dns_private_resolution_is_blocked(monkeypatch: pytest.MonkeyPatch
         await validate_public_url("https://internal.example/page")
 
 
+async def test_safe_fetcher_is_disabled_by_default() -> None:
+    called = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(200, text="ok", headers={"content-type": "text/html"})
+
+    fetcher = SafeFetcher(transport=httpx.MockTransport(handler))
+    assert fetcher.allow_direct_fetch is False
+    with pytest.raises(Exception) as error:
+        await fetcher.fetch("https://public.example/page")
+    assert getattr(error.value, "code", "") == "web_search_direct_fetch_disabled"
+    assert called is False
+
+
 async def test_safe_fetcher_blocks_redirects_to_private_and_bad_content() -> None:
     calls: list[str] = []
 
@@ -677,7 +693,9 @@ async def test_safe_fetcher_blocks_redirects_to_private_and_bad_content() -> Non
             return httpx.Response(302, headers={"location": "http://169.254.169.254/latest/meta-data/"})
         return httpx.Response(200, text="ok", headers={"content-type": "text/html"})
 
-    fetcher = SafeFetcher(transport=httpx.MockTransport(redirect_handler))
+    fetcher = SafeFetcher(
+        transport=httpx.MockTransport(redirect_handler), allow_direct_fetch=True
+    )
     with pytest.raises(UnsafeUrlError):
         await fetcher.fetch("https://public.example/start")
     assert len(calls) == 1
@@ -690,9 +708,11 @@ async def test_safe_fetcher_blocks_redirects_to_private_and_bad_content() -> Non
         )
 
     with pytest.raises(Exception) as error:
-        await SafeFetcher(transport=httpx.MockTransport(huge_handler), max_bytes=100).fetch(
-            "https://public.example/page"
-        )
+        await SafeFetcher(
+            transport=httpx.MockTransport(huge_handler),
+            max_bytes=100,
+            allow_direct_fetch=True,
+        ).fetch("https://public.example/page")
     assert getattr(error.value, "code", "") == "web_search_content_too_large"
 
     def binary_handler(request: httpx.Request) -> httpx.Response:
@@ -701,9 +721,9 @@ async def test_safe_fetcher_blocks_redirects_to_private_and_bad_content() -> Non
         )
 
     with pytest.raises(Exception) as error:
-        await SafeFetcher(transport=httpx.MockTransport(binary_handler)).fetch(
-            "https://public.example/file.pdf"
-        )
+        await SafeFetcher(
+            transport=httpx.MockTransport(binary_handler), allow_direct_fetch=True
+        ).fetch("https://public.example/file.pdf")
     assert getattr(error.value, "code", "") == "web_search_unsupported_content"
 
 

@@ -40,6 +40,8 @@ class SearchResponse:
     credits: int = 0
     request_id: str | None = None
     cached: bool = False
+    credits_source: Literal["provider", "estimate"] = "provider"
+    estimate_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,8 @@ class ExtractResponse:
     items: tuple[ExtractItem, ...] = ()
     credits: int = 0
     request_id: str | None = None
+    credits_source: Literal["provider", "estimate"] = "provider"
+    estimate_reason: str | None = None
 
 
 @dataclass

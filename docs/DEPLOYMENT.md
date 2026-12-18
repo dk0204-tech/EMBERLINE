@@ -26,7 +26,7 @@ This guide deploys Emberline with free-first services. Steps are ordered so each
 ## 2. Apply the database migration
 
 1. Open **SQL Editor** in Supabase.
-2. Paste and run `supabase/migrations/0001_init.sql`, then `supabase/migrations/0002_phase2.sql`, then `0003_safety.sql`. Apply the additive feature migrations from `backend/migrations/` in order: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`, `004_phase11_workspace.sql`. Migration 004 is additive, enables RLS on all Phase 11 tables, adds `conversations.project_id` with `ON DELETE SET NULL`, and uses a per-user unique index on `forge_experiments (user_id, run_id)`. Policies require the referenced parent row to belong to the same user. Run the `postgres-phase11` CI job or `backend/tests/test_postgres_phase11.py` against a disposable PostgreSQL 16 database before production to verify Up/Down/Up and RLS.
+2. Paste and run `supabase/migrations/0001_init.sql`, then `supabase/migrations/0002_phase2.sql`, then `0003_safety.sql`. Apply the additive feature migrations from `backend/migrations/` in order: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`, `004_phase11_workspace.sql`, `005_web_search_accounting.sql`. Migration 004 is additive, enables RLS on all Phase 11 tables, adds `conversations.project_id` with `ON DELETE SET NULL`, and uses a per-user unique index on `forge_experiments (user_id, run_id)`. Policies require the referenced parent row to belong to the same user. Migration 005 adds durable web-search accounting tables with RLS enabled and no anon/authenticated policies (default deny; only the backend owner/service role can use them). Run the `postgres-phase11` and `postgres-web-search-accounting` CI jobs or the matching `backend/tests/test_postgres_*.py` tests against a disposable PostgreSQL 16 database before production to verify Up/Down/Up and RLS.
 3. Check **Table Editor**: `profiles`, `conversations`, `messages`, `generated_images`, `user_preferences`, `usage_records`, `documents`, `document_chunks`, `rate_counters`, `audio_transcriptions`, plus Phase 11 tables `workspaces`, `projects`, `project_documents`, `memory_entries`, `saved_prompts`, `prompt_versions`, `workflows`, `workflow_steps`, `workflow_runs`, `workflow_run_steps`, `forge_datasets`, `forge_experiments`, `forge_evaluations`, `forge_artifacts` exist.
 4. Check **Storage**: create a **private** `generated-images` bucket if the migration did not, with the owner-only policies from `0002_phase2.sql`.
 5. Check **Authentication → Policies**: RLS is enabled on every table with owner-only policies.
@@ -130,6 +130,12 @@ Audio reuses the existing provider keys; no separate audio key exists.
    | `SUPABASE_SERVICE_ROLE_KEY` | service role key (storage and account deletion) |
    | `SUPABASE_STORAGE_BUCKET` | `generated-images` |
    | `DATABASE_URL` | Supabase session pooler URI |
+   | `TAVILY_API_KEY` | optional; keep empty to disable live web search (never put in Vercel) |
+   | `WEB_SEARCH_ENABLED` | `false` until live Tavily search is wanted |
+   | `WEB_SEARCH_DEFAULT_MODE` | `manual` (or `automatic`/`off`) |
+   | `WEB_SEARCH_MONTHLY_CREDIT_LIMIT` | `1000` (global monthly credit ceiling) |
+   | `WEB_SEARCH_USER_MONTHLY_CREDIT_LIMIT` | `0` (per-user ceiling; 0 disables it) |
+   | `WEB_SEARCH_RATE_LIMIT_PER_MINUTE` | `10` |
    | `WORKFLOW_LEASE_SECONDS` | `60` (worker lease duration; renewed while the worker is alive) |
    | `WORKFLOW_QUEUED_STALE_SECONDS` | `120` (unclaimed queued-run grace before it is marked `interrupted`) |
    | `WORKFLOW_RETENTION_DAYS` | `30` (terminal workflow runs older than this are purged; active runs are never purged) |
@@ -295,4 +301,4 @@ If Docker is not installed locally, Render builds the same Dockerfile.
 - **No frontend configuration is needed or allowed** for Tavily. Do not add the key to Vercel.
 - Product identity (creator/owner Puneeth Ram, tagline "Intelligence, without boundaries.") is server-central in `backend/app/services/product_identity.py`; no deployment variable is required.
 - Confidentiality is enforced server-side; it cannot make the public GitHub source code secret. Make the repository private if source confidentiality is required.
-- **Limitations to record in production:** usage/credit counters and cache are process-local, so they reset on restart and are not shared across multiple Render instances. The `WEB_SEARCH_MONTHLY_CREDIT_LIMIT` is therefore not a hard billing guarantee across workers. Live Tavily access must be verified with a real key before you claim it works. See `docs/WEB_INTELLIGENCE.md` and `docs/CONFIDENTIALITY_AND_DISCLOSURE.md`.
+- **Usage accounting in production:** apply migration `005_web_search_accounting.sql` and set `DATABASE_URL` to use durable PostgreSQL accounting. With a database, the global monthly quota and optional `WEB_SEARCH_USER_MONTHLY_CREDIT_LIMIT` are enforced with row locks and durable reservations; if the database cannot verify a reservation, search fails closed. Without a database, counters remain process-local and are not a cross-worker billing guarantee. The result cache stays process-local. Live Tavily access must be verified with a real key before you claim it works. See `docs/WEB_INTELLIGENCE.md` and `docs/CONFIDENTIALITY_AND_DISCLOSURE.md`.

@@ -30,6 +30,7 @@ from app.schemas.chat import (
     WebContextRequest,
     WebContextResponse,
 )
+from app.services.product_identity import deterministic_identity_response
 from app.services.confidentiality import (
     REFUSAL_MESSAGE,
     assess_disclosure_request,
@@ -242,6 +243,13 @@ async def chat_stream(
     # provider or search call. A refusal never reaches a model or a search
     # provider; the web_search rate bucket only applies to actual research.
     last_user = payload.messages[-1]
+    # Deterministic identity handling: answer creator questions without calling any model.
+    # This must happen before any web search, document retrieval, or model inference.
+    identity_answer = deterministic_identity_response(last_user.content)
+    if identity_answer is not None:
+        # User asked who created/made/built Emberline - return authoritative answer
+        # directly, preserving conversation persistence and SSE format.
+        doc_context, sources, retrieval, coverage = '', [], 'none', {'method': 'none', 'complete': False}
     disclosure = assess_disclosure_request(last_user.content)
     web_decision = resolve_web_decision(
         manual=payload.web_search,
@@ -253,7 +261,7 @@ async def chat_stream(
         text=last_user.content,
         settings=settings,
     )
-    if web_decision.active and not disclosure.refused:
+    if web_decision.active and not disclosure.refused and identity_answer is None:
         await enforce_rate(request, owner, "web_search")
     project_instructions = ""
     memory_instructions = ""
@@ -453,6 +461,42 @@ async def chat_stream(
                         "retry_status": "none",
                         "cancellation_status": "none",
                         "confidentiality": "refused",
+                        "web_search": {**web_meta, "status": "off"},
+                        "duration_ms": int((time.perf_counter() - started_at) * 1000),
+                    },
+                )
+                return
+            # Deterministic identity response: no model call, no search, no documents.
+            if identity_answer is not None:
+                yield sse("delta", {"text": identity_answer})
+                conversation_id = payload.conversation_id
+                if user and persistence_available():
+                    conversation_id = await _persist(
+                        user,
+                        payload,
+                        last_user,
+                        identity_answer,
+                        model_id,
+                        storage,
+                        project_id=resolved_project_id,
+                    )
+                final_status = "completed"
+                yield sse(
+                    "done",
+                    {
+                        "text": identity_answer,
+                        "conversation_id": conversation_id,
+                        "model": model_id,
+                        "provider": provider.name,
+                        "provider_model": remote_model,
+                        "identity": model_id,
+                        "completion_status": "completed",
+                        "finish_reason": "stop",
+                        "incomplete": False,
+                        "output_truncated": False,
+                        "retry_status": "none",
+                        "cancellation_status": "none",
+                        "confidentiality": "none",
                         "web_search": {**web_meta, "status": "off"},
                         "duration_ms": int((time.perf_counter() - started_at) * 1000),
                     },
@@ -1067,7 +1111,7 @@ async def chat_web_context(
             message=message,
             limitation=message,
             error_code="web_search_context_too_large",
-            usage=dict(_web_usage_snapshot(user.id if user else None, settings)),
+            usage=dict(await _web_usage_snapshot(user.id if user else None, settings)),
         )
     provider_override = getattr(request.app.state, "web_search_provider", None)
     service = getattr(request.app.state, "web_search_service", None)
@@ -1135,9 +1179,19 @@ async def chat_web_context(
     )
 
 
-def _web_usage_snapshot(user_id: str | None, settings: object) -> dict[str, object]:
-    from app.services.web_search.usage import web_search_usage
+async def _web_usage_snapshot(
+    user_id: str | None, settings: object
+) -> dict[str, object]:
+    from app.services.web_search import usage as usage_state
 
+    db_usage = usage_state.db_web_search_usage
+    if db_usage is not None:
+        if hasattr(settings, "web_search_monthly_credit_limit"):
+            db_usage.monthly_credit_limit = max(
+                1, int(getattr(settings, "web_search_monthly_credit_limit"))
+            )
+        return dict(await db_usage.async_snapshot(user_id))
+    web_search_usage = usage_state.web_search_usage
     if hasattr(settings, "web_search_monthly_credit_limit"):
         web_search_usage.monthly_credit_limit = max(
             1, int(getattr(settings, "web_search_monthly_credit_limit"))

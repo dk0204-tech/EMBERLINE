@@ -261,20 +261,18 @@ class TavilyProvider(WebSearchProvider):
                     retrieved_at=retrieved_at,
                 )
             )
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        credits_value = usage.get("credits") if isinstance(usage, dict) else None
-        try:
-            credits = int(credits_value) if credits_value is not None else 0
-        except (TypeError, ValueError):
-            credits = 0
-        if credits <= 0:
-            credits = 2 if query.depth == "advanced" else 1
+        fallback_credits = 2 if query.depth == "advanced" else 1
+        credits, credits_source, estimate_reason = _provider_credits(
+            data, fallback=fallback_credits
+        )
         request_id = data.get("request_id")
         return SearchResponse(
             query=query.query,
             results=tuple(results),
             credits=max(0, credits),
             request_id=str(request_id) if request_id else None,
+            credits_source=credits_source,  # type: ignore[arg-type]
+            estimate_reason=estimate_reason,
         )
 
     async def extract(
@@ -356,21 +354,55 @@ class TavilyProvider(WebSearchProvider):
                         error="The source page could not be extracted.",
                     )
                 )
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        credits_value = usage.get("credits") if isinstance(usage, dict) else None
-        try:
-            credits = int(credits_value) if credits_value is not None else 0
-        except (TypeError, ValueError):
-            credits = 0
-        if credits <= 0:
-            per_five = 2 if extract_depth == "advanced" else 1
-            credits = max(0, math.ceil(len(bounded_urls) / 5)) * per_five
+        per_five = 2 if extract_depth == "advanced" else 1
+        fallback_credits = max(0, math.ceil(len(bounded_urls) / 5)) * per_five
+        credits, credits_source, estimate_reason = _provider_credits(
+            data, fallback=fallback_credits
+        )
         request_id = data.get("request_id")
         return ExtractResponse(
             items=tuple(items),
             credits=max(0, credits),
             request_id=str(request_id) if request_id else None,
+            credits_source=credits_source,  # type: ignore[arg-type]
+            estimate_reason=estimate_reason,
         )
+
+
+def _provider_credits(
+    data: dict[str, Any], *, fallback: int
+) -> tuple[int, str, str | None]:
+    """Return (credits, source, reason) without silently hiding a fallback.
+
+    Policy: use the provider's reported credits when present and valid. If the
+    usage block is missing, malformed or non-positive, use the documented
+    conservative estimate and record the reason so accounting can store it.
+    """
+    usage = data.get("usage")
+    if not isinstance(usage, dict) or "credits" not in usage or usage.get("credits") is None:
+        return max(0, int(fallback)), "estimate", "provider_usage_missing"
+    raw = usage.get("credits")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        return max(0, int(fallback)), "estimate", "provider_usage_malformed"
+    try:
+        if isinstance(raw, float):
+            if not raw.is_integer():
+                raise ValueError("non-integer credits")
+            value = int(raw)
+        elif isinstance(raw, str):
+            text = raw.strip()
+            if not text or not text.lstrip("-").isdigit():
+                raise ValueError("non-numeric credits")
+            value = int(text)
+        else:
+            value = int(raw)
+    except (TypeError, ValueError):
+        return max(0, int(fallback)), "estimate", "provider_usage_malformed"
+    if value < 0:
+        return max(0, int(fallback)), "estimate", "provider_usage_malformed"
+    if value == 0:
+        return max(0, int(fallback)), "estimate", "provider_usage_nonpositive"
+    return value, "provider", None
 
 
 def tool_safe_str(value: object) -> bool:

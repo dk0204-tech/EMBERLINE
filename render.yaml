@@ -53,6 +53,18 @@ services:
         value: generated-images
       - key: DATABASE_URL
         sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: WEB_SEARCH_ENABLED
+        value: "false"
+      - key: WEB_SEARCH_DEFAULT_MODE
+        value: manual
+      - key: WEB_SEARCH_MONTHLY_CREDIT_LIMIT
+        value: "1000"
+      - key: WEB_SEARCH_USER_MONTHLY_CREDIT_LIMIT
+        value: "0"
+      - key: WEB_SEARCH_RATE_LIMIT_PER_MINUTE
+        value: "10"
       - key: MAX_UPLOAD_MB
         value: "10"
       - key: MAX_PDF_PAGES

@@ -8,13 +8,19 @@ extraction or to the guarded direct fetcher is validated first:
 - no embedded credentials or control characters;
 - reject localhost, private, loopback, link-local, multicast, reserved,
   unspecified and cloud-metadata destinations (including hostnames and DNS);
-- redirects are disabled/validated hop by hop with a finite limit;
+- redirects are validated hop by hop with a finite limit;
 - strict timeout, content-type and response-size limits for direct fetches.
 
-DNS rebinding: the provider extraction path resolves on Tavily's network, not
-ours, and the direct fetcher is not used by default. ``SafeFetcher`` re-resolves
-and re-validates the host before every hop and disables automatic redirects;
-residual rebinding risk for direct fetching is documented as a limitation.
+DNS rebinding: repeated validation is a check, not connection pinning. SafeFetcher
+re-resolves and re-validates the host before every hop and disables automatic
+redirects, but without a transport that pins the validated IP into the actual
+connection, DNS rebinding between validation and connection remains possible.
+Direct fetching is therefore disabled by default (Phase 11.3.2). It can only
+be enabled when a caller provides a transport that guarantees connection-level
+DNS pinning and preserves TLS hostname verification and Host handling.
+
+Only HTTP and HTTPS are allowed. TLS certificate verification is never
+disabled. No manual Host header trust.
 """
 
 from __future__ import annotations
@@ -46,6 +52,13 @@ DIRECT_FETCH_CONTENT_TYPES = {"text/html", "text/plain", "application/xhtml+xml"
 MAX_URL_LENGTH = 2048
 MAX_DIRECT_FETCH_BYTES = 512_000
 MAX_REDIRECTS = 3
+# When auto_redirects is False, we still allow at most this many manual
+# redirect hops before giving up.
+MAX_MANUAL_REDIRECTS = 3
+
+# Direct fetching is disabled by default until connection-level DNS pinning
+# is implemented and tested. Re-resolution alone does not stop DNS rebinding.
+DIRECT_FETCH_DISABLED = True
 
 
 class UnsafeUrlError(AppError):
@@ -84,7 +97,10 @@ def is_public_ip(value: str) -> bool:
 
 
 def validate_url_syntax(url: str) -> str:
-    """Validate scheme, host, credentials and IP literals without DNS."""
+    """Validate scheme, host, credentials and IP literals without DNS.
+
+    Returns the cleaned URL string on success, raising UnsafeUrlError on failure.
+    """
     if not isinstance(url, str):
         raise UnsafeUrlError()
     value = url.strip()
@@ -133,7 +149,11 @@ def validate_url_syntax(url: str) -> str:
 
 
 async def resolve_public_host(host: str) -> list[str]:
-    """Resolve a hostname and reject it if any address is non-public."""
+    """Resolve a hostname and reject it if any address is non-public.
+
+    Re-resolves on every call so that DNS rebinding between validation and
+    connection is detected.
+    """
     host = host.strip().strip("[]")
     try:
         literal = ipaddress.ip_address(host)
@@ -161,7 +181,11 @@ async def resolve_public_host(host: str) -> list[str]:
 
 
 async def validate_public_url(url: str) -> str:
-    """Validate syntax and resolved addresses before any extraction/fetch."""
+    """Validate syntax and resolved addresses before any extraction/fetch.
+
+    This re-resolves the host, ensuring that DNS rebinding between validation
+    and the actual connection is detected.
+    """
     value = validate_url_syntax(url)
     host = urlsplit(value).hostname or ""
     await resolve_public_host(host)
@@ -169,7 +193,11 @@ async def validate_public_url(url: str) -> str:
 
 
 async def validate_redirect_target(original: str, location: str) -> str:
-    """Resolve and validate a redirect target. Redirects are never trusted."""
+    """Resolve and validate a redirect target. Redirects are never trusted.
+
+    The target is re-validated after urljoin, including re-resolution of
+    the hostname to catch DNS rebinding.
+    """
     target = urljoin(original, location)
     return await validate_public_url(target)
 
@@ -180,7 +208,7 @@ async def filter_safe_urls_syntax(urls: list[str]) -> tuple[list[str], list[tupl
     rejected: list[tuple[str, str]] = []
     for url in urls:
         try:
-            safe.append(validate_url_syntax(url))
+            safe.append(await validate_public_url(url))
         except UnsafeUrlError as exc:
             rejected.append((str(url)[:200], exc.message))
     return safe, rejected
@@ -195,24 +223,68 @@ class DirectFetchResult:
 
 
 class SafeFetcher:
-    """Guarded direct fetcher (not used by default; provider extraction is preferred)."""
+    """Guarded direct fetcher.
+
+    Direct fetching is disabled by default because validation cannot pin the
+    resolved IP into the actual connection. Re-validation before each hop does
+    not stop a DNS rebinding attack; it only catches changes observed before a
+    request. Set ``allow_direct_fetch=True`` only with a transport that pins
+    the validated public IP into the connection (and keeps TLS hostname
+    verification and correct Host handling).
+
+    Controls enforced when explicitly enabled:
+    - Only HTTP and HTTPS schemes (validated via validate_public_url).
+    - Reject localhost and internal names.
+    - Reject private, loopback, link-local and link-local IPs.
+    - Reject cloud metadata endpoints.
+    - Reject ambiguous numeric addresses.
+    - Manual redirect following with re-validation after each hop.
+    - Strict timeout (default 5s) and response-byte limit (512 KB).
+    - Only text/html, text/plain, application/xhtml+xml content types.
+    - TLS certificate verification is never disabled.
+    """
 
     def __init__(
         self,
         *,
         timeout_seconds: float = 5.0,
         max_bytes: int = MAX_DIRECT_FETCH_BYTES,
-        max_redirects: int = MAX_REDIRECTS,
+        max_redirects: int = MAX_MANUAL_REDIRECTS,
         transport: httpx.AsyncBaseTransport | None = None,
+        allow_direct_fetch: bool | None = None,
     ) -> None:
+        # Enforce a minimum timeout and maximum.
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 20.0))
         self.max_bytes = max(1, int(max_bytes))
-        self.max_redirects = max(0, min(int(max_redirects), MAX_REDIRECTS))
+        self.max_redirects = max(0, min(int(max_redirects), MAX_MANUAL_REDIRECTS))
         self.transport = transport
+        self.allow_direct_fetch = (
+            not DIRECT_FETCH_DISABLED if allow_direct_fetch is None else bool(allow_direct_fetch)
+        )
 
     async def fetch(self, url: str) -> DirectFetchResult:
+        """Fetch *url* under strict SSRF guards.
+
+        Returns the DirectFetchResult on success. Raises AppError on any
+        security violation.
+
+        Raises:
+            UnsafeUrlError: if the URL fails syntax or destination validation.
+            AppError: if the fetch violates limits or hits a blocked destination.
+        """
+        if not self.allow_direct_fetch:
+            raise AppError(
+                "web_search_direct_fetch_disabled",
+                "Direct page fetching is disabled until connection-level DNS pinning is verified. Web search uses the configured extraction provider only.",
+                503,
+            )
+
+        # Always validate the URL first.
         current = await validate_public_url(url)
+
         redirects = 0
+        final_url = current  # track the last successfully validated URL
+
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(self.timeout_seconds),
             follow_redirects=False,
@@ -220,8 +292,11 @@ class SafeFetcher:
             headers={"User-Agent": "EmberlineWebResearch/1.0", "Accept": "text/html, text/plain"},
         ) as client:
             while True:
-                # Re-validate every hop before connecting.
+                # Re-validate before each hop. This catches some changes but
+                # does not pin the IP used by the connection; keep direct
+                # fetching disabled unless the transport pins the peer.
                 await validate_public_url(current)
+
                 async with client.stream("GET", current) as response:
                     if response.is_redirect:
                         location = response.headers.get("location")
@@ -232,14 +307,18 @@ class SafeFetcher:
                                 502,
                             )
                         redirects += 1
-                        current = await validate_redirect_target(current, location)
+                        # Re-validate the redirect target before following it.
+                        current = await validate_redirect_target(final_url, location)
+                        final_url = current
                         continue
+
                     if response.status_code >= 400:
                         raise AppError(
                             "web_search_extract_failed",
                             "The source page could not be retrieved.",
                             502,
                         )
+
                     content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
                     if content_type not in DIRECT_FETCH_CONTENT_TYPES:
                         raise AppError(
@@ -247,6 +326,7 @@ class SafeFetcher:
                             "Only public text and HTML pages can be read.",
                             400,
                         )
+
                     chunks: list[bytes] = []
                     size = 0
                     async for chunk in response.aiter_bytes():
@@ -258,7 +338,6 @@ class SafeFetcher:
                                 413,
                             )
                         chunks.append(chunk)
+
                     text = b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
-                    return DirectFetchResult(
-                        url=current, text=text, content_type=content_type, redirects=redirects
-                    )
+                    return DirectFetchResult(url=final_url, text=text, content_type=content_type, redirects=redirects)

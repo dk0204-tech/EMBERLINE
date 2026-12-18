@@ -38,6 +38,15 @@ def patch_settings(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Setti
     return settings
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    from app.core.rate_limit import limiter
+
+    limiter.clear()
+    yield
+    limiter.clear()
+
+
 @pytest.fixture
 def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     s = Settings(

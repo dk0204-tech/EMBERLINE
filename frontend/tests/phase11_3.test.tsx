@@ -77,7 +77,7 @@ describe('Phase 11.3 product identity and confidentiality', () => {
 
   it('puts creator attribution, upstream credits and confidentiality in the local prompt', () => {
     expect(LOCAL_MODEL_SYSTEM_PROMPT).toContain(
-      'Emberline was created by Puneeth Ram. It is an independent AI workspace built to bring multiple AI models, multimodal capabilities, real-time web research and intelligent workflows into one platform.',
+      'I was created by Puneeth Ram.',
     );
     expect(LOCAL_MODEL_SYSTEM_PROMPT).toContain('Gemini was developed by Google');
     expect(LOCAL_MODEL_SYSTEM_PROMPT).toContain('GPT-OSS by OpenAI');

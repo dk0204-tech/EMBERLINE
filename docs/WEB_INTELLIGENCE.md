@@ -29,7 +29,8 @@ New backend code:
 - `backend/app/services/web_search/tavily.py` — Tavily search and extraction adapter.
 - `backend/app/services/web_search/service.py` — two-stage pipeline, mode resolution, depth limits, selection, normalization, context budgeting, progress and cancellation.
 - `backend/app/services/web_search/security.py` — URL validation, DNS checks, public-address enforcement, safe HTTP fetcher, redirect validation and content checks.
-- `backend/app/services/web_search/usage.py` — process-local monthly/per-request accounting and short-TTL cache.
+- `backend/app/services/web_search/usage.py` — process-local and durable PostgreSQL monthly/per-user accounting, reservation lifecycle and short-TTL cache.
+- `backend/migrations/005_web_search_accounting.sql` — durable `web_search_usage` counters and `web_search_reservations` lifecycle table.
 - `backend/app/services/task_classification.py` — web intent/freshness detection and `TaskType.WEB_RESEARCH`.
 
 ## Search modes
@@ -80,12 +81,21 @@ The chat rate-limit bucket `web_search` limits search requests per client/IP per
 
 ## Usage and credits
 
-`usage.py` keeps process-local usage/cache state deliberately (no database migration in Phase 11.3):
+`usage.py` supports two backends:
 
-- Tracks monthly credits, request counts and cache hits; short-TTL cache avoids duplicate paid search/extract calls for the same query and settings.
-- A request estimate is checked against the monthly ceiling before provider calls; provider-reported usage is recorded after calls.
+- **Process-local (`WebSearchUsage`)** is the default when no database is configured (local tests and single-process use). It has reservation-based controls, idempotent settlement/rollback, duplicate request-ID protection and optional per-user limits. It resets on restart.
+- **Durable PostgreSQL (`DbWebSearchUsage`)** is used when `DATABASE_URL` is configured. Migration 005 creates `web_search_usage` and `web_search_reservations` with RLS enabled and no anon/authenticated policies (default deny; the backend owner/service role uses them). The global monthly quota is enforced inside one PostgreSQL transaction by locking the global counter row before the ceiling check; an independent per-user limit (`WEB_SEARCH_USER_MONTHLY_CREDIT_LIMIT`, 0 = disabled) uses its own locked row. Lock order is always global then user.
+
+Reservation lifecycle (durable table statuses `RESERVED`, `SETTLED`, `ROLLED_BACK`, `UNKNOWN`):
+
+- Credits are reserved before any provider call. If the database cannot verify the reservation, search is refused (fail closed).
+- Duplicate request IDs return the existing reservation and never create a second reservation or counter update.
+- Settlement is idempotent: repeated settlement never counts credits twice. Rollback is idempotent: repeated rollback never subtracts credits twice. Settlement after rollback and rollback after settlement are rejected without changing counters.
+- Provider-reported Tavily usage is used when present and valid. If usage is missing, malformed or non-positive, the documented conservative estimate is used and the reason (`provider_usage_missing`, `provider_usage_malformed`, `provider_usage_nonpositive`) is stored with the reservation; estimates are never silently presented as provider usage.
+- Crash safety: a worker crash can leave a `RESERVED` row. Old reservations are **not** released automatically because the provider might already have processed the request. `mark_abandoned_unknown` moves stale rows to `UNKNOWN` while keeping credits held. `reconcile_unknown` is conservative: it charges at least the held estimate by default and releases credits only when the caller confirms the provider did not charge.
 - Quota exhaustion returns a controlled status and a truthful notice; it never starts a paid top-up or fallback.
-- **Limitation:** process-local counters reset on restart and are not shared across multiple Render instances. A durable shared counter is a future migration; the configured monthly cap is not a hard billing guarantee across autoscaled workers.
+- Cache keys include provider, mode, user scope and all query parameters; search/extraction results are not shared across users.
+- **Limitation:** without `DATABASE_URL`, counters are process-local and reset on restart, so the configured cap is not a cross-worker billing guarantee in that mode.
 
 ## Controlled extraction and SSRF prevention
 
@@ -94,7 +104,7 @@ Search results are not blindly fetched. The pipeline:
 1. Selects relevant public HTTP(S) URLs (`http`/`https` only).
 2. Rejects embedded credentials, localhost, `.local`/internal hostnames, single-label hosts, private, loopback, link-local, multicast, reserved, benchmark, documentation and unspecified IP ranges, cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`) and ambiguous numeric host forms (decimal/hex/octal IPv4).
 3. Resolves DNS and validates every resolved address as public before any request.
-4. Prefers Tavily extraction; the fallback `SafeFetcher` revalidates every redirect, caps response size/time and allows only text-like content types. HTML is converted to bounded text; scripts, styles, binary and oversized files are rejected.
+4. Uses Tavily extraction only. Direct page fetching (`SafeFetcher`) is disabled by default because validation cannot pin the resolved IP into the actual connection; repeated DNS validation alone does not stop DNS rebinding. There is no fallback from Tavily extraction to direct fetching. When the extraction provider is unavailable or fails, the pipeline keeps public search snippets with a labelled warning. `SafeFetcher` can only be enabled by a caller that supplies a connection-level IP-pinning transport; it still enforces redirect revalidation, timeout/byte limits and text-only content types.
 5. Normalizes content, removes control characters and wraps it as untrusted evidence with explicit source IDs.
 
 No arbitrary local files, `file://`, JavaScript, shell commands, archives or binary downloads are fetched.
@@ -125,5 +135,6 @@ The existing Phase 10.4 context planner accounts for system prompt, custom instr
 
 - Live Tavily calls are not verified in this environment because no `TAVILY_API_KEY` is configured. Automated tests use mocked providers only and make no live or paid requests.
 - Extraction depends on Tavily's extract capability (or the guarded fallback fetcher); JavaScript-rendered pages may yield limited text.
-- Usage/cache are process-local, as noted above.
+- Usage is durable when `DATABASE_URL` is configured (migration 005); the cache remains process-local. PostgreSQL integration tests are in `backend/tests/test_postgres_web_search_accounting.py` and run in CI with PostgreSQL 16. They were skipped locally in this environment because no disposable database was configured.
+- Direct fetching is disabled by default; no DNS-rebinding protection is claimed for direct fetching without connection-level IP pinning.
 - See `EMBERLINE_PHASE_11_3_REPORT.md` for the full status.

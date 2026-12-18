@@ -35,6 +35,8 @@ const CREATOR_PATTERNS = new Set([
   'who founded emberline',
   'who owns emberline',
   'who is behind emberline',
+  'who is behind you',
+  'who is behind me',
   'who is the creator of emberline',
   'who is the developer of emberline',
   'who is the founder of emberline',
@@ -59,9 +61,9 @@ const CREATOR_PATTERNS = new Set([
 
 const CREATOR_QUESTION_RES = [
   /^who (?:created|made|built|developed|founded|owns) (?:emberline|this product|this app|this platform|you|me)$/,
-  /^who is (?:the )?(?:creator|developer|founder|owner|maker) (?:of|behind) (?:emberline|this product|this app|this platform)$/,
+  /^who is (?:the )?(?:creator|developer|founder|owner|maker) (?:of|behind) (?:emberline|this product|this app|this platform|you|me)$/,
   /^who is (?:your|emberline'?s) (?:creator|developer|founder|owner|maker)$/,
-  /^who is behind (?:emberline|this product|this app|this platform)$/,
+  /^who is behind (?:emberline|this product|this app|this platform|you|me)$/,
 ];
 
 function normalizeCreatorQuestion(text: string): string {

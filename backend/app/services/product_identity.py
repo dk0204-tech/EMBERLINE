@@ -152,6 +152,8 @@ _CREATOR_PATTERNS = frozenset({
     "who founded emberline",
     "who owns emberline",
     "who is behind emberline",
+    "who is behind you",
+    "who is behind me",
     "who is the creator of emberline",
     "who is the developer of emberline",
     "who is the founder of emberline",

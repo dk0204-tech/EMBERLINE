@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, streamChat } from '@/lib/api';
 import { newId } from '@/lib/guest-store';
 import { assessLocalDisclosure } from '@/lib/confidentiality';
+import { deterministicCreatorAnswer } from '@/lib/brand';
 import { estimateTextTokens } from '@/lib/context-budget';
 import {
   LOCAL_MODEL_LIMITS,
@@ -159,6 +160,28 @@ export function useChat({
 
       if (isLocalRequest) {
         // Local mode never calls the Render chat endpoint.
+        const latestLocalMessage = [...history].reverse().find((item) => item.content.trim());
+        // Deterministic creator answers run before the local worker, search or network.
+        const creatorAnswer = deterministicCreatorAnswer(latestLocalMessage?.content ?? '');
+        if (creatorAnswer) {
+          setMessages((current) =>
+            current.map((item) =>
+              item.id === assistantId
+                ? {
+                    ...item,
+                    content: creatorAnswer,
+                    model: localSpec?.displayName ?? 'Delta · local lightweight',
+                    provider: LOCAL_MODEL_PROVIDER,
+                    completionStatus: 'completed',
+                    finishReason: 'stop',
+                    createdAt: Date.now(),
+                  }
+                : item,
+            ),
+          );
+          setStreaming(false);
+          return;
+        }
         if (!localSpec) {
           const message =
             'This local model is not installed. Open Local Models to install it, or choose another model.';
@@ -171,7 +194,6 @@ export function useChat({
           setStreaming(false);
           return;
         }
-        const latestLocalMessage = [...history].reverse().find((item) => item.content.trim());
         const disclosure = assessLocalDisclosure(latestLocalMessage?.content ?? '');
         if (disclosure.refused) {
           // Local model has no server secrets, but the same refusal behavior

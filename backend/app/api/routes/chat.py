@@ -332,8 +332,9 @@ async def chat_stream(
     if custom_instructions:
         system = f"{system}\n\n{custom_instructions}"
     try:
-        if disclosure.refused:
-            # Never touch documents or call a model for a refused disclosure.
+        if disclosure.refused or identity_answer is not None:
+            # Never touch documents or call an embedding/model provider for a
+            # refused disclosure or a deterministic creator answer.
             doc_context, sources, retrieval, coverage = "", [], "none", {
                 "method": "none",
                 "complete": False,

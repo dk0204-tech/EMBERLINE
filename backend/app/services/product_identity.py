@@ -156,11 +156,39 @@ _CREATOR_PATTERNS = frozenset({
     "who is the developer of emberline",
     "who is the founder of emberline",
     "who is the owner of emberline",
+    "who is the developer behind emberline",
+    "who is the founder of this product",
+    "who created this product",
+    "who made this product",
+    "who built this product",
+    "who developed this product",
+    "who founded this product",
+    "who owns this product",
+    "who is the creator of this product",
+    "who is the developer of this product",
+    "who is the founder of emberline",
+    "who is the owner of this product",
+    "who is behind this product",
     "who is your founder",
     "who created me",
     "who made me",
     "who built me",
 })
+
+_CREATOR_QUESTION_RES = (
+    re.compile(
+        r"^who (?:created|made|built|developed|founded|owns) "
+        r"(?:emberline|this product|this app|this platform|you|me)$"
+    ),
+    re.compile(
+        r"^who is (?:the )?(?:creator|developer|founder|owner|maker) "
+        r"(?:of|behind) (?:emberline|this product|this app|this platform)$"
+    ),
+    re.compile(
+        r"^who is (?:your|emberline'?s) (?:creator|developer|founder|owner|maker)$"
+    ),
+    re.compile(r"^who is behind (?:emberline|this product|this app|this platform)$"),
+)
 
 
 def _normalize_creator_question(text: str) -> str:
@@ -200,19 +228,18 @@ def is_creator_question(text: str) -> bool:
     - Questions about upstream foundation model provenance when asked as a technical query
     """
     normalized = _normalize_creator_question(text)
-    # Direct match against known patterns
+    if not normalized:
+        return False
+    # Direct match against known patterns.
     if normalized in _CREATOR_PATTERNS:
         return True
-    # Also match if the normalized text starts with any of the key phrases
-    # and contains creator-related words
-    creator_starts = {"who created", "who made", "who built", "who developed", "who is your", "who is behind", "who is my", "who is the"}
-    for start in creator_starts:
-        if normalized.startswith(start) and "creator" in normalized:
-            return True
-    # Special case: "who are you" with context
-    if normalized.startswith("who are you") and "emberline" in normalized:
-        return True
-    return False
+    # Structured match for variants such as:
+    # - Who is the developer behind Emberline?
+    # - Who is the founder of this product?
+    # - Who owns Emberline?
+    # The whole normalized text must match so questions about other entities
+    # (for example Gemini, Python or Qwen) are never classified as creator questions.
+    return any(pattern.fullmatch(normalized) for pattern in _CREATOR_QUESTION_RES)
 
 
 # ── Provider-agnostic identity response ────────────────────────────────────
@@ -230,12 +257,8 @@ def deterministic_creator_response() -> str:
 
 
 def deterministic_owner_response() -> str:
-    """Return the authoritative owner answer without calling any model.
-
-    Returns:
-        The exact owner answer string.
-    """
-    return f"I am owned by {CREATOR_NAME}."
+    """Return the canonical creator/owner answer without calling any model."""
+    return CREATOR_ANSWER
 
 
 def deterministic_identity_response(question: str) -> str | None:
@@ -258,6 +281,4 @@ def deterministic_identity_response(question: str) -> str | None:
     """
     if is_creator_question(question):
         return CREATOR_ANSWER
-    if "owner" in question.lower() and "emberline" in question.lower():
-        return deterministic_owner_response()
     return None

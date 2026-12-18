@@ -8,9 +8,11 @@ Emberline uses one central product identity so chat, local inference, metadata a
 - **Creator and owner:** Puneeth Ram
 - **Tagline / brand line:** Intelligence, without boundaries.
 - **Description:** An independent multimodal AI workspace that brings together multiple AI models, intelligent orchestration, web research, documents, audio, image generation and model-development tools.
-- **Official creator answer (verbatim):**
+- **Official creator answer (verbatim, required):**
 
-  > Emberline was created by Puneeth Ram. It is an independent AI workspace built to bring multiple AI models, multimodal capabilities, real-time web research and intelligent workflows into one platform.
+  > I was created by Puneeth Ram.
+
+  Questions asking who created, made, built, developed, founded or owns Emberline (and variants such as "Who created you?", "Who is the developer behind Emberline?" and "Who is the founder of this product?") must return exactly `I was created by Puneeth Ram.` before model inference, web search, document/embedding retrieval or web-search quota use. Third-party provenance questions ("Who developed Gemini?", "Who created Python?", "Who trained Qwen?") stay on normal handling.
 
 - **Upstream model creators:**
   - Gemini — Google
@@ -25,15 +27,17 @@ Curated identities live in `backend/app/services/model_identity.py` and `fronten
 
 | Identity | Display identity | Provider / upstream | Execution |
 | --- | --- | --- | --- |
-| `dk_alpha` | Alpha · Gemini | Google Gemini | Hosted |
-| `dk_beta` | Beta · GPT-OSS | Groq / GPT-OSS (OpenAI) | Hosted |
-| `dk_gamma` | Gamma · Qwen | Groq / Qwen (Alibaba's Qwen team) | Hosted |
-| `dk_delta` | Delta · local lightweight | Qwen2.5 0.5B browser-local | Browser worker |
+| `dk_alpha` | Alpha · Gemini | Google Gemini | Hosted (deterministic creator answer handled server-side before provider call) |
+| `dk_beta` | Beta · GPT-OSS | Groq / GPT-OSS (OpenAI) | Hosted (deterministic creator answer handled server-side before provider call) |
+| `dk_gamma` | Gamma · Qwen | Groq / Qwen (Alibaba's Qwen team) | Hosted (deterministic creator answer handled server-side before provider call) |
+| `dk_delta` | Delta · local lightweight | Qwen2.5 0.5B browser-local | Browser worker (deterministic creator answer handled client-side before worker/network calls) |
 
 Legacy IDs still resolve to these identities. Discovered Hugging Face and installed local models are not renamed or claimed as Emberline-trained models.
 
 ## Where identity is enforced
 
+- **Deterministic server handler:** `backend/app/api/routes/chat.py` calls `deterministic_identity_response()` for the latest user message before web research, rate-limit/quota use, model preparation, document retrieval or persistence side effects. For a creator question it emits the exact `I was created by Puneeth Ram.` through the existing SSE `delta`/`done` contract with zero provider/web calls. `backend/app/services/product_identity.py` uses anchored patterns and explicit variants; unrelated entity questions do not match.
+- **Browser-local handler:** `frontend/hooks/useChat.ts` calls `deterministicCreatorAnswer()` from `frontend/lib/brand.ts` for `dk_delta` before the local worker, `/api/v1/chat/web-context` or any network request. Local creator answers use the same exact string and skip web/document handling.
 - **Backend system prompt:** `backend/app/services/chat.py` builds `DEFAULT_SYSTEM_PROMPT` from `identity_system_prompt()` plus the confidentiality policy. Hosted chat receives the creator attribution, upstream credits and instruction to answer creator questions with the official statement.
 - **Backend public metadata:** `GET /api/v1/meta/public` includes a `product` object (name, creator, owner, description, tagline, core capabilities) with no secrets.
 - **Local dk_delta prompt:** `frontend/lib/local-inference/model-config.ts` `LOCAL_MODEL_SYSTEM_PROMPT` contains the same creator answer, upstream credits and confidentiality rule. The local model runs in the browser and receives no server prompt.

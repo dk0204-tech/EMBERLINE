@@ -134,7 +134,9 @@ The existing Phase 10.4 context planner accounts for system prompt, custom instr
 ## Limits and verification status
 
 - Live Tavily calls are not verified in this environment because no `TAVILY_API_KEY` is configured. Automated tests use mocked providers only and make no live or paid requests.
-- Extraction depends on Tavily's extract capability (or the guarded fallback fetcher); JavaScript-rendered pages may yield limited text.
-- Usage is durable when `DATABASE_URL` is configured (migration 005); the cache remains process-local. PostgreSQL integration tests are in `backend/tests/test_postgres_web_search_accounting.py` and run in CI with PostgreSQL 16. They were skipped locally in this environment because no disposable database was configured.
+- Extraction uses Tavily only; there is no direct-fetch fallback. JavaScript-rendered pages may yield limited text.
+- Usage is durable when `DATABASE_URL` is configured (migration 005); the cache remains process-local and user-scoped. PostgreSQL integration tests in `backend/tests/test_postgres_web_search_accounting.py` ran locally against disposable PostgreSQL 16.16 (10 passed, including migration 005 Up/idempotent Up/Down/Up, non-superuser RLS default-deny, concurrent reservations, settlement/rollback, UNKNOWN reconciliation and duplicate request IDs) and run in CI `postgres-web-search-accounting`.
+- Creator-identity questions return `I was created by Puneeth Ram.` deterministically before web-search decision/rate-limit accounting, model calls or document retrieval; zero web-search credits are reserved or charged.
+- `WEB_SEARCH_ENABLED` remains `false` by default even when `TAVILY_API_KEY` is present. Live Tavily calls are not verified in this checkout; no paid requests were made.
 - Direct fetching is disabled by default; no DNS-rebinding protection is claimed for direct fetching without connection-level IP pinning.
-- See `EMBERLINE_PHASE_11_3_REPORT.md` for the full status.
+- See `EMBERLINE_PHASE_11_3_REPORT.md` and `docs/PHASE11_VERIFICATION.md` for the full status.

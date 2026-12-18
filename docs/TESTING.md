@@ -34,8 +34,11 @@ Coverage:
 | Audio upload ASGI body guard, streaming limits, disconnects, temp-file cleanup | `tests/test_audio_ingress.py` |
 | Audio API auth, validation, provider errors, timeouts, cancellation/lease release | `tests/test_audio_api.py` |
 | PostgreSQL audio migration 003, schema, RLS, two-user isolation, ownership, cascade deletion | `tests/test_postgres_audio.py` |
+| PostgreSQL Phase 11 migration 004 Up/Down/Up, 14 tables, non-superuser RLS, cross-parent denial, route ownership, account deletion cascade | `tests/test_postgres_phase11.py` |
+| PostgreSQL web-search accounting migration 005 Up/Down/Up, non-superuser RLS default-deny, concurrent reservations, settlement/rollback, UNKNOWN reconciliation | `tests/test_postgres_web_search_accounting.py` |
+| PostgreSQL pgvector integration (requires the `vector` extension; skips cleanly when absent) | `tests/test_postgres_vector.py` |
 
-The suite uses `httpx.MockTransport` for provider HTTP. SQLite covers general database semantics. The PostgreSQL suites (`tests/test_postgres_jsonb.py`, `tests/test_postgres_audio.py`) run only when `TEST_DATABASE_URL` is set — CI provides a disposable `postgres:16` service container — and skip cleanly otherwise. They test real PostgreSQL migrations, RLS and two-user isolation; they do not test real Supabase tokens or live model responses.
+The suite uses `httpx.MockTransport` for provider HTTP. SQLite covers general database semantics. The PostgreSQL suites (`test_postgres_jsonb.py`, `test_postgres_audio.py`, `test_postgres_phase11.py`, `test_postgres_web_search_accounting.py`) run when `TEST_DATABASE_URL` / `TEST_DATABASE_ASYNC_URL` point at a disposable local PostgreSQL 16 database (CI provides disposable service containers), and skip cleanly otherwise. They test real PostgreSQL migrations, RLS with non-superuser roles, concurrency and ownership; they do not test real Supabase tokens or live model responses. `test_postgres_vector.py` requires an isolated `initdb`/`pg_ctl` and the PostgreSQL `vector` extension; it skips with a clear reason when the extension is not installed.
 
 ### Real OCR
 
@@ -82,7 +85,7 @@ Use a real browser at these sizes and check: no horizontal overflow, no overlapp
 
 Requires a real Supabase project and two confirmed accounts.
 
-1. Apply both migrations.
+1. Apply all migrations in order: baseline `0001_init.sql`, `0002_phase2.sql`, `0003_safety.sql`, then `backend/migrations/001` through `005`.
 2. Sign in as User A in one browser profile and User B in another.
 3. Create a conversation, upload a document and generate an image as A.
 4. Copy their IDs.
@@ -174,7 +177,7 @@ Never put this command in CI, startup, discovery or a frontend route.
 
 ## CI
 
-`.github/workflows/ci.yml` runs both test suites, lint, typecheck, production build, dependency audits, a Docker build, a container health check and `tesseract --version` inside the image. It also runs three PostgreSQL 16 service jobs: `postgres-jsonb` (existing JSONB/RLS tests), `postgres-audio` (migration 003, RLS, ownership and cascade tests in `tests/test_postgres_audio.py`) and `postgres-phase11` (migration 004 Up/Down/Up, all 14 Phase 11 tables, RLS policies, two-user isolation and route ownership in `tests/test_postgres_phase11.py`). CI does not receive provider keys and cannot prove live inference.
+`.github/workflows/ci.yml` defines eight required jobs: `backend`, `frontend`, `training`, `docker`, `postgres-jsonb`, `postgres-audio`, `postgres-phase11` and `postgres-web-search-accounting`. The backend job runs the backend test suite and dependency audit; frontend runs lint, typecheck, tests, production build and audit; training runs the isolated Forge tooling/safety tests; docker builds the backend image and runs the container health check and `tesseract --version`; the four PostgreSQL 16 service jobs run the JSONB/RLS, audio migration 003, Phase 11 migration 004 (+ RLS/ownership), and web-search accounting migration 005 (+ non-superuser RLS) suites. CI receives no provider or Tavily keys and cannot prove live inference or live Supabase auth. The remote workflow passed all 8 jobs on committed HEAD `f624c4a`; any uncommitted final fixes require an authorized commit and push before CI can verify the resulting commit.
 
 ## Chat model evaluation harness (Phase 10.4)
 
@@ -242,7 +245,45 @@ Frontend Phase 11 coverage (`frontend/tests/phase11-auth.test.tsx`, 13 tests; `p
 
 Training coverage (`training/tests/test_forge_tooling.py`, 7 tests; `training/tests/test_forge_safety.py`, 3 tests): pinned base-model registry and licence metadata, shipped config validation and unsafe overrides (method, ONNX export, revision, licence acceptance, output traversal, sequence length), hardware verdict cases, dataset preparation with hashed splits/redaction/cleanup and unlicensed rejection, benchmark structure/scoring/comparison, model-card sections and stable checksums, CLI `list-base-models`, `validate-config` and refusal of `launch-train`/`train_sft.py` without confirmation.
 
-Not covered locally (still open at audit time):
+## Phase 11 final completion (2026-12-18)
+
+These are the current results for the final working tree; the Phase 11.1/11.2 snapshots above are historical.
+
+```bash
+# Backend full regression with disposable PostgreSQL 16.16 (local 127.0.0.1:5433)
+cd backend
+export TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/emberline_full"
+export TEST_DATABASE_ASYNC_URL="postgresql+asyncpg://postgres:postgres@127.0.0.1:5433/emberline_full"
+ALLOW_GUEST=true PYTHONPATH=. python -m pytest -o addopts="" -q -rs
+# 714 passed, 3 skipped, 2 warnings
+
+cd ../training && PYTHONPATH=.:../backend python -m pytest -o addopts="" -q
+# 10 passed
+
+cd ../frontend
+npm run lint       # exit 0 (0 errors, 8 pre-existing _input/_init test warnings)
+npm run typecheck  # exit 0
+npm run test -- --run  # 16 files, 191 tests passed
+npm run build      # exit 0
+```
+
+PostgreSQL 16 suites against disposable local databases:
+
+| Suite | Result |
+| --- | --- |
+| `tests/test_postgres_jsonb.py` | 6 passed |
+| `tests/test_postgres_audio.py` | 6 passed |
+| `tests/test_postgres_phase11.py` | 4 passed (migration 004 Up/Up/Down/Up, 14 tables, non-superuser RLS, cross-parent denial, route ownership, account deletion cascade across all Phase 11 tables) |
+| `tests/test_postgres_web_search_accounting.py` | 10 passed (migration 005 Up/Up/Down/Up, non-superuser RLS default-deny, concurrent reservations, settlement/rollback, UNKNOWN reconciliation) |
+| `tests/test_postgres_vector.py` | 2 skipped — local PostgreSQL has no pgvector `vector` extension |
+
+The 3 skips in the full backend run are host Tesseract OCR (1) and pgvector prerequisites (2). The warnings are a PyMuPDF `fitz` deprecation warning and one `SAWarning` in the PostgreSQL route test where `workflow_steps` was already removed by DB cascade ordering before the ORM delete matched (route deletion succeeds and returns 204).
+
+Final hardening verified locally: deterministic creator answers for all required variants on `dk_alpha`, `dk_beta`, `dk_gamma` (server) and `dk_delta` (browser-local) with zero provider/web/document/embedding calls and unchanged web quota; third-party provenance questions unaffected; migration 005 RLS tested with a real non-superuser role; account export format 4 includes workflows/runs/steps and Forge metadata; account deletion cascade tested through all Phase 11 tables; returning completed users redirect from `/onboarding` to `/home`; Memory starts disabled/loading; Library reports lexical/optional-semantic retrieval honestly; workflow retry wording discloses non-exactly-once external execution.
+
+Still blocked/unverified locally: authenticated browser QA and live Supabase auth (no dedicated test-project credentials/disposable confirmed user/inbox); Docker image build (Docker CLI absent; remote CI `docker` passed on `f624c4a` only); live Tavily/provider calls; live Vercel/Render/Supabase production inspection and production migration application; pgvector integration when extension is unavailable. GitHub Actions run `50241441594` passed all 8 jobs on committed HEAD `f624c4a`; final fixes remain uncommitted and need an authorized commit/push and a fresh 8/8 CI run. See `docs/PHASE11_VERIFICATION.md`, `docs/RELEASE_CHECKLIST.md` and `PHASE_11_FINAL_REPORT.md`.
+
+Not covered locally at the Phase 11.1 audit snapshot (historical; see the Phase 11 final completion section below for current results):
 
 - Real Supabase sign-in, email confirmation, password reset, OAuth callback and session refresh (no Supabase public credentials set).
 - Real PostgreSQL migration/RLS execution (no `psql` or Docker here); the 18 skipped tests include all PostgreSQL suites. Run them with `TEST_DATABASE_URL` in CI (`postgres-phase11` job) or a disposable PostgreSQL instance.

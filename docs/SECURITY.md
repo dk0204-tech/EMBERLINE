@@ -15,9 +15,9 @@ The backend never trusts a client-supplied user ID. Ownership comes from the ver
 - Every account route uses `user_required`; guest access is explicit through `ALLOW_GUEST`.
 - Conversations, documents and images are queried by `user_id` and checked again on read/write.
 - Image storage paths must start with the authenticated user's ID (`SupabaseStorage.owned_path`). `..` segments are rejected.
-- RLS policies in `supabase/migrations/0001_init.sql` and `0002_phase2.sql` protect direct database and Storage access.
-- Account deletion removes the profile (cascading conversations, messages, documents, chunks, images, preferences, usage), attempts to delete each stored image, then calls the Supabase admin API to delete the auth user when the service role is configured.
-- Account export returns only rows owned by the caller.
+- RLS policies in `supabase/migrations/0001_init.sql`, `0002_phase2.sql` and `backend/migrations/001`–`005` protect direct database and Storage access; migration 005 server-owned accounting tables are default-deny with no anon/authenticated policies.
+- Account deletion explicitly removes workflow runs/steps and workflows, removes the profile (cascading conversations, messages, documents, chunks, images, preferences, usage and Phase 11 rows via foreign keys), attempts to delete each stored image, then calls the Supabase admin API to delete the auth user when the service role is configured. Deletion never reports `completed` while Storage or Auth cleanup is outstanding.
+- Account export returns only rows owned by the caller and (format version 4) includes workspace, projects, prompts, memory, training-free Forge metadata and workflow definitions/runs/steps.
 
 ## Uploads
 
@@ -96,13 +96,25 @@ The CI workflow runs backend tests, `pip-audit`, frontend lint/typecheck/tests/b
 - `training/` is isolated from the backend. Training dependencies are not in backend requirements or the Docker image. Training scripts refuse to run without explicit `--confirm-gpu-training` and pass hardware/config/dataset checks before downloading weights or importing training libraries.
 - `backend/migrations/004_phase11_workspace.sql` enables RLS and owner-scoped policies on every Phase 11 table. Policies require both the row owner and referenced parent owner (project/document, project memory, workflow run/workflow, Forge dataset/experiment/evaluation/artifact). `forge_experiments.run_id` is unique per user via `uq_forge_experiments_user_run`, not globally.
 
-## Known gaps (Phase 11.2 pre-merge status)
+## Phase 11 final hardening (2026-12-18)
 
-- Local PostgreSQL and Docker were unavailable. `backend/tests/test_postgres_phase11.py` was added and runs in the dedicated `postgres-phase11` CI job (PostgreSQL 16, non-superuser `rls_tester` role). It is skipped until CI or a disposable local database runs it; SQLite/static checks do not prove PostgreSQL RLS.
-- Live Supabase sign-in, email confirmation, password reset, OAuth callback and session refresh were not verified because Supabase public credentials were empty locally. Mock tests and local browser checks of the unconfigured and demo-configured forms do not prove live Supabase authentication.
-- Real-browser visual QA in Chrome 159 covered auth forms (sign-in, sign-up, forgot/reset/verify states), unconfigured protected-page states and guest chat at desktop and true mobile widths. Authenticated workspace screens (onboarding, dashboard, projects, prompt studio, workflow studio, memory, library, Forge) and their modals were not viewed because no real session existed.
-- Workflow restart recovery and retention are tested against SQLite and the mocked provider transport. The updated migration 004 (new lease columns, `interrupted` status and partial unique active-run index) and PostgreSQL RLS tests must be rerun in the `postgres-phase11` CI job after these changes; local Docker/PostgreSQL were unavailable in Phase 11.2. Live provider cancellation with real keys remains unverified.
-- Rate limiting depends on `DATABASE_URL`; without it the local limiter is per process.
+- **Deterministic creator identity:** creator/developer/founder/owner questions about Emberline are answered with exactly `I was created by Puneeth Ram.` before model, web-search, document/embedding or quota calls on the server (`chat.py` + `product_identity.py`) and before the worker/network on browser-local `dk_delta` (`useChat.ts` + `brand.ts`). The server handler is covered for `dk_alpha`, `dk_beta` and `dk_gamma`; the server rejects local-only `dk_delta` without provider calls. Third-party provenance questions are not intercepted.
+- **Creator bypass of retrieval:** a creator question never triggers `_document_context`, embedding calls, web extraction or web quota reservation even if the request supplies `document_ids` and `web_search=true`.
+- **Accounting RLS tested with a real role:** PostgreSQL 16 tests create a non-superuser `NOBYPASSRLS` role and verify it sees zero rows, updates/deletes zero rows and receives `InsufficientPrivilegeError` on inserts into `web_search_usage` and `web_search_reservations`; the owner role still reads/updates counters.
+- **Workflow retry honesty:** service docstrings and the Workflow Studio UI disclose that a failed/interrupted step may already have reached the provider and that retry does not guarantee exactly-once external execution.
+- **Memory and retrieval honesty:** memory starts disabled/loading until the server confirms the saved preference; Library labels retrieval as `Lexical + optional semantic` and reports the actual method instead of unconditionally claiming hybrid retrieval.
+- **Returning onboarding:** a user whose profile already has `onboarding_completed=true` is redirected from `/onboarding` to `/home`.
+- **Account export/deletion:** export format version 4 adds workflows (with steps/runs/run steps) and Forge metadata; a PostgreSQL test covers deletion cascading through all 14 Phase 11 tables while preserving User B's rows.
+
+## Known gaps (current status, 2026-12-18)
+
+- **Authenticated browser QA remains blocked:** no dedicated Supabase test project credentials or disposable confirmed user/inbox exist locally. Live Supabase sign-up, email confirmation, sign-in, session refresh, logout, password recovery/reset and authenticated workspace screens are not live-verified. See `docs/PHASE11_2_AUTH_QA.md` for the exact minimal inputs and runbook. Only safe unauthenticated/public checks are claimed in `docs/PHASE11_VERIFICATION.md`.
+- **Docker CLI is absent locally:** the backend Docker build and in-image health/Tesseract checks are not executed on this machine. They are CI-verified on committed HEAD `f624c4a` (`docker` job passed); uncommitted final fixes need an authorized commit/push for CI verification.
+- **Local PostgreSQL 16 tests ran on a disposable Windows cluster:** `test_postgres_jsonb.py` (6 passed), `test_postgres_audio.py` (6 passed), `test_postgres_phase11.py` (4 passed, including non-superuser RLS and Phase 11 account deletion cascade) and `test_postgres_web_search_accounting.py` (10 passed, including migration 005 Up/Down/Up and non-superuser RLS). `test_postgres_vector.py` skipped (2 skipped) because this PostgreSQL installation has no pgvector `vector` extension; no pgvector integration claim is made.
+- **Live provider/Tavily/Forge training checks remain unverified:** no live provider or Tavily requests were made; no training was launched and no model weights were downloaded. Automated tests use mocked providers only.
+- **Live deployment state not independently checked:** Vercel/Render/Supabase production configuration, migration application and deployed code freshness were not accessible with this checkout; only public GitHub CI/status data for `f624c4a` and static configuration audits are available.
+- Workflow restart recovery and retention are tested against SQLite/PostgreSQL and mocked providers; live provider cancellation with real keys remains unverified. Retrying a failed/interrupted step may repeat that external call; exactly-once provider execution is not guaranteed.
+- Rate limiting depends on `DATABASE_URL`; without it the local limiter and web-search accounting are per process and not a cross-worker guarantee.
 - CSP uses `'unsafe-inline'` for Next.js hydration scripts. A nonce-based CSP is a follow-up.
 
 ## Phase 11.3 live web intelligence, identity and confidentiality security

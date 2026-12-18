@@ -1,6 +1,6 @@
 # Phase 11.2 authentication and authenticated browser QA runbook
 
-## Current status (2026-12-17)
+## Current status (2026-12-18, Phase 11 final completion)
 
 **Blocked: no dedicated Supabase test project credentials are available in this workspace.**
 
@@ -8,7 +8,7 @@ Verified without printing values:
 
 - `frontend/.env.local` has `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` present but empty (length 0).
 - No `backend/.env` exists and no `TEST_SUPABASE_*` variables are set.
-- The local environment has no `docker`, `psql` or Playwright. Chrome is available for real-browser QA once authentication works.
+- The local environment has no `docker` CLI, Playwright or system `psql`. A portable PostgreSQL 16.16 binary was used only for disposable local backend database tests (see `docs/PHASE11_VERIFICATION.md`). Chrome is available; unauthenticated/public screens can be checked, but authenticated browser QA still needs the test Supabase inputs below.
 
 Because no live session can be created, the following are **not verified** in Phase 11.2 and no authenticated screenshots were captured:
 
@@ -33,7 +33,7 @@ Use **only a dedicated Supabase test project** and disposable test data. Never p
    - manual click-through of confirmation/recovery links from the test inbox, or
    - a test-only admin API helper that generates links for the disposable test user.
    Do not disable confirmation in a shared project permanently; record whichever test-only setting is used.
-5. Apply the migrations to the test database only: baseline `supabase/migrations/0001_init.sql`, `0002_phase2.sql`, `0003_safety.sql`, then `backend/migrations/001` through `004_phase11_workspace.sql` (see `docs/DEPLOYMENT.md`). Do not modify any production database.
+5. Apply the migrations to the test database only: baseline `supabase/migrations/0001_init.sql`, `0002_phase2.sql`, `0003_safety.sql`, then `backend/migrations/001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`, `004_phase11_workspace.sql`, `005_web_search_accounting.sql` (see `docs/DEPLOYMENT.md`). Do not modify any production database.
 6. Create a disposable confirmed test user in the test project (for example `qa-11-2+<date>@example.test`) with a unique test password. Do not use a personal email or password.
 
 ### 2. Local environment files (ignored, never committed)
@@ -120,4 +120,4 @@ Suggested screenshot names: `phase11-2-onboarding-desktop.png`, `phase11-2-dashb
 
 ### Status in this checkout
 
-All items above are **blocked** until the test Supabase variables and a disposable test user exist locally. No authenticated screenshots have been placed in `docs/screenshots/phase11-2/` because none could be captured honestly.
+All items above are **blocked** until the test Supabase variables and a disposable test user exist locally. No authenticated screenshots have been placed in `docs/screenshots/phase11-2/` because none could be captured honestly. Code-level fixes made during the final completion pass (deterministic creator answers on all four aliases, honest retrieval/memory labels, workflow retry disclosure and returning-user onboarding redirect) are implemented and covered by unit/focused tests, but do not replace live authenticated QA. Minimum inputs required remain: a dedicated test Supabase project URL + anon key + service-role key + session-pooler `DATABASE_URL`, and a disposable confirmed test user or readable test inbox for confirmation/recovery links.

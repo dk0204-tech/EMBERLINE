@@ -1,6 +1,6 @@
 # Deployment guide
 
-This guide deploys Emberline with free-first services. Steps are ordered so each later step can verify the previous one. Commands assume a POSIX shell; on Windows use Git Bash.
+This guide deploys Emberline with free-first services. Steps are ordered so each later step can verify the previous one. Commands assume a POSIX shell; on Windows use Git Bash. Before releasing, complete `docs/RELEASE_CHECKLIST.md` and review `docs/PHASE11_VERIFICATION.md`; do not deploy or apply production migrations without explicit authorization.
 
 ## 0. What you need
 

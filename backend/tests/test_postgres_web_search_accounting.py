@@ -194,6 +194,77 @@ async def test_migration_up_idempotent_down_and_up(pg_web) -> None:
             ).scalar_one() == table
 
 
+async def test_rls_denies_non_owner_roles(pg_web) -> None:
+    import asyncpg
+    from sqlalchemy import text
+
+    owner = _usage()
+    try:
+        reservation = await owner.reserve_result(2, request_id="rls-owner-1")
+        assert reservation.granted is True
+        before = await owner.async_snapshot()
+        assert before["credits_used"] == 2
+    finally:
+        await owner.aclose()
+
+    async with pg_web.begin() as conn:
+        await conn.execute(
+            text(
+                "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles "
+                "WHERE rolname='web_search_rls_tester') THEN CREATE ROLE "
+                "web_search_rls_tester LOGIN PASSWORD 'web_search_rls_tester' "
+                "NOSUPERUSER NOBYPASSRLS; END IF; END $$"
+            )
+        )
+        await conn.execute(text("GRANT USAGE ON SCHEMA public TO web_search_rls_tester"))
+        await conn.execute(
+            text(
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON web_search_usage, "
+                "web_search_reservations TO web_search_rls_tester"
+            )
+        )
+
+    parts = urlsplit(DSN)
+    role_dsn = (
+        f"postgresql://web_search_rls_tester:web_search_rls_tester@"
+        f"{parts.hostname}:{parts.port or 5432}{parts.path}"
+    )
+    attacker = await asyncpg.connect(role_dsn)
+    try:
+        # RLS default-deny hides rows and blocks writes even after table grants.
+        assert await attacker.fetch("SELECT * FROM web_search_usage") == []
+        assert await attacker.fetch("SELECT * FROM web_search_reservations") == []
+        assert (
+            await attacker.execute(
+                "UPDATE web_search_usage SET reserved_credits = 0"
+            )
+            == "UPDATE 0"
+        )
+        assert await attacker.execute("DELETE FROM web_search_usage") == "DELETE 0"
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await attacker.execute(
+                "INSERT INTO web_search_usage (provider, billing_period, user_id) "
+                "VALUES ('tavily', '2026-01', NULL)"
+            )
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await attacker.execute(
+                "INSERT INTO web_search_reservations "
+                "(reservation_id, request_id, provider, billing_period, user_id, "
+                "estimated_credits) VALUES ('r1', 'req-rls', 'tavily', '2026-01', NULL, 1)"
+            )
+    finally:
+        await attacker.close()
+
+    # The owning backend role still reads the protected row and counters.
+    owner_check = _usage()
+    try:
+        after = await owner_check.async_snapshot()
+        assert after["credits_used"] == 2
+        assert after["credits_remaining"] == 8
+    finally:
+        await owner_check.aclose()
+
+
 # --- Global atomicity across connections --------------------------------
 
 

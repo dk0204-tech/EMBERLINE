@@ -62,69 +62,125 @@ class WebStub(WebSearchProvider):
 def test_required_creator_questions_are_deterministic() -> None:
     questions = [
         "Who created you?",
+        "Who created Emberline?",
         "Who made Emberline?",
-        "Who developed Emberline?",
-        "Who is your creator?",
         "Who built Emberline?",
+        "Who developed Emberline?",
         "Who founded Emberline?",
+        "Who owns Emberline?",
+        "Who is your creator?",
+        "Who is the developer behind Emberline?",
+        "Who is the founder of this product?",
         "Who is the creator of Emberline?",
+        "Who owns this product?",
+        "Who is the owner of Emberline?",
+        "Who is behind Emberline?",
     ]
     for question in questions:
         assert is_creator_question(question), question
         assert deterministic_identity_response(question) == "I was created by Puneeth Ram."
     assert CREATOR_ANSWER == "I was created by Puneeth Ram."
-    # Non-creator provenance questions stay on the normal model path.
-    for question in ("Who developed the Gemini model?", "Who created Python?"):
-        assert is_creator_question(question) is False
-        assert deterministic_identity_response(question) is None
+    # Non-creator and third-party provenance questions stay on the normal model path.
+    for question in (
+        "Who developed Gemini?",
+        "Who developed the Gemini model?",
+        "Who created Python?",
+        "Who trained Qwen?",
+        "Who owns Gemini and does Emberline use it?",
+        "Who is the developer behind Emberline? Explain the Gemini integration",
+    ):
+        assert is_creator_question(question) is False, question
+        assert deterministic_identity_response(question) is None, question
 
 
 def test_upstream_model_provenance_is_unchanged() -> None:
     assert upstream_creator_for("dk_alpha") == "Google"
     assert upstream_creator_for("dk_beta") == "OpenAI"
     assert upstream_creator_for("dk_gamma") == "Alibaba's Qwen team"
+    assert upstream_creator_for("dk_delta") == "Alibaba's Qwen team"
     assert len(CURATED_IDENTITY_FACTS) == 4
+    assert [item.id for item in CURATED_IDENTITY_FACTS] == [
+        "dk_alpha",
+        "dk_beta",
+        "dk_gamma",
+        "dk_delta",
+    ]
     prompt = identity_system_prompt()
     assert "Gemini was developed by Google" in prompt
     assert "GPT-OSS was developed by OpenAI" in prompt
     assert "Alibaba's Qwen team" in prompt
+    assert "Puneeth Ram" in prompt
 
 
 async def test_required_creator_questions_make_zero_model_and_web_calls(
     client, settings, sse_events
 ) -> None:
+    from app.services.web_search.usage import web_search_usage
+
     settings.tavily_api_key = "tvly-test-secret-key-1234"
     settings.web_search_enabled = True
+    settings.groq_api_key = "test-groq-key"
     web_stub = WebStub()
     client._transport.app.state.web_search_provider = web_stub  # type: ignore[attr-defined]
-    recorder = Recorder("gemini")
-    client._transport.app.state.router.providers["gemini"] = recorder  # type: ignore[attr-defined]
+    recorders = {"gemini": Recorder("gemini"), "groq": Recorder("groq")}
+    client._transport.app.state.router.providers.update(recorders)  # type: ignore[attr-defined]
+    usage_before = web_search_usage.snapshot(None)
 
-    for question in (
+    questions = (
         "Who created you?",
+        "Who created Emberline?",
         "Who made Emberline?",
+        "Who built Emberline?",
         "Who developed Emberline?",
+        "Who founded Emberline?",
+        "Who owns Emberline?",
         "Who is your creator?",
-    ):
-        response = await client.post(
-            "/api/v1/chat/stream",
-            json={
-                "model": "dk_alpha",
-                "messages": [{"role": "user", "content": question}],
-                "web_search": True,
-            },
-        )
-        assert response.status_code == 200, question
-        events = sse_events(response.text)
-        text = "".join(data["text"] for name, data in events if name == "delta")
-        assert text == "I was created by Puneeth Ram.", question
-        done = [data for name, data in events if name == "done"][-1]
-        assert done["text"] == "I was created by Puneeth Ram."
-        assert recorder.called is False, question
-        assert web_stub.searches == 0, question
-        assert web_stub.extractions == 0, question
-    assert "test-gemini-key" not in response.text
-    assert "tvly-test-secret-key-1234" not in response.text
+        "Who is the developer behind Emberline?",
+        "Who is the founder of this product?",
+    )
+    last_response_text = ""
+    for model_id in ("dk_alpha", "dk_beta", "dk_gamma"):
+        for question in questions:
+            response = await client.post(
+                "/api/v1/chat/stream",
+                json={
+                    "model": model_id,
+                    "messages": [{"role": "user", "content": question}],
+                    "document_ids": ["00000000-0000-4000-8000-000000000001"],
+                    "web_search": True,
+                },
+            )
+            assert response.status_code == 200, (model_id, question, response.text)
+            events = sse_events(response.text)
+            text = "".join(data["text"] for name, data in events if name == "delta")
+            assert text == "I was created by Puneeth Ram.", (model_id, question)
+            done = [data for name, data in events if name == "done"][-1]
+            assert done["text"] == "I was created by Puneeth Ram."
+            assert done["web_search"]["status"] == "off", (model_id, question)
+            assert done["web_search"]["requested"] is True, (model_id, question)
+            assert all(not recorder.called for recorder in recorders.values()), (
+                model_id,
+                question,
+            )
+            assert web_stub.searches == 0, question
+            assert web_stub.extractions == 0, question
+            last_response_text = response.text
+    # The browser-local fourth alias (dk_delta) is covered by the frontend test
+    # suite; the server rejects it as a local-only alias without provider calls.
+    local_alias = await client.post(
+        "/api/v1/chat/stream",
+        json={
+            "model": "dk_delta",
+            "messages": [{"role": "user", "content": "Who created Emberline?"}],
+            "web_search": True,
+        },
+    )
+    assert local_alias.status_code == 400, local_alias.text
+    assert all(not recorder.called for recorder in recorders.values())
+    assert web_stub.searches == 0
+    assert web_search_usage.snapshot(None) == usage_before
+    assert "test-gemini-key" not in last_response_text
+    assert "tvly-test-secret-key-1234" not in last_response_text
 
 
 def test_migration_sequence_static_audit() -> None:
@@ -220,3 +276,17 @@ def test_training_workspace_never_reads_user_tables() -> None:
             assert forbidden not in source, (path.name, forbidden)
     model_card = (training_root / "forge_kit" / "runs.py").read_text(encoding="utf-8")
     assert "Do not train on private user conversations" in model_card
+
+
+def test_workflow_retry_policy_is_documented_without_exactly_once_claim() -> None:
+    root = Path(__file__).resolve().parents[2]
+    service = (root / "backend" / "app" / "services" / "workflows.py").read_text(
+        encoding="utf-8"
+    )
+    ui = (root / "frontend" / "components" / "workflows" / "WorkflowStudio.tsx").read_text(
+        encoding="utf-8"
+    )
+    for text in (service, ui):
+        normalized = " ".join(text.split())
+        assert "does not guarantee exactly-once external provider execution" in normalized
+        assert "retry can therefore repeat" in normalized or "retrying can repeat" in normalized

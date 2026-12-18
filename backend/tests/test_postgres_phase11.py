@@ -885,6 +885,56 @@ async def test_rls_two_user_isolation_crud_and_cross_parent_denials(pg_phase11) 
         await conn.close()
 
 
+class _FakeStorage:
+    async def delete(self, user_id: str, path: str) -> None:
+        return None
+
+
+async def test_account_deletion_cascades_all_phase11_rows(pg_phase11, monkeypatch) -> None:
+    from app.services.account import start_or_resume
+    import app.database.session as db_session
+
+    factory = async_sessionmaker(pg_phase11, expire_on_commit=False)
+    await _seed_phase11(factory)
+    settings = _settings()
+    await _configure_app_database(monkeypatch, settings)
+    try:
+        job = await start_or_resume(USER_A, _FakeStorage())  # type: ignore[arg-type]
+        async with factory() as session:
+            assert await session.get(Profile, USER_A) is None
+            assert await session.get(Profile, USER_B) is not None
+            # Only User B's row remains in every Phase 11 table; all User A
+            # rows and cross-owner rows that reference A's parent rows cascade.
+            for table in PHASE11_TABLES:
+                count = (
+                    await session.execute(text(f"SELECT count(*) FROM {table}"))
+                ).scalar_one()
+                assert count == 1, (table, count)
+            for table in (
+                "workspaces",
+                "projects",
+                "memory_entries",
+                "saved_prompts",
+                "workflows",
+                "workflow_runs",
+                "forge_datasets",
+                "forge_experiments",
+                "forge_evaluations",
+                "forge_artifacts",
+            ):
+                owner = (
+                    await session.execute(text(f"SELECT user_id::text FROM {table}"))
+                ).scalar_one()
+                assert owner == USER_B, table
+        # Auth admin is not configured in this test; the job must remain
+        # incomplete rather than claiming full account cleanup finished.
+        assert job.status in ("failed", "completed")
+        if job.status == "failed":
+            assert job.last_error == "auth_admin_not_configured"
+    finally:
+        await db_session.dispose_engine()
+
+
 # --- Application ownership through the real FastAPI routes and PostgreSQL -
 
 

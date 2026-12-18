@@ -1001,6 +1001,14 @@ async def test_export_includes_phase11_data(db_client, monkeypatch) -> None:
     await client.post("/api/v1/projects", json={"name": "Export project"})
     await client.post("/api/v1/prompts", json={"title": "Export prompt", "body": "hello"})
     await client.post("/api/v1/memory", json={"content": "Export memory"})
+    export_workflow = await client.post(
+        "/api/v1/workflows",
+        json={
+            "name": "Export workflow",
+            "steps": [{"title": "Step", "instruction": "Do it", "model": "dk_alpha"}],
+        },
+    )
+    assert export_workflow.status_code == 201, export_workflow.text
     response = await client.get("/api/v1/account/export")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/gzip") or "octet-stream" in response.headers["content-type"]
@@ -1012,9 +1020,18 @@ async def test_export_includes_phase11_data(db_client, monkeypatch) -> None:
         export_json = archive.extractfile("account.json")
         assert export_json is not None
         payload = json.loads(export_json.read().decode("utf-8"))
-    assert payload["format_version"] == 3
+    assert payload["format_version"] == 4
     assert payload["profile"]["display_name"] == "Exporter"
     assert payload["workspace"]["name"] == "Export WS"
     assert payload["projects"][0]["name"] == "Export project"
     assert payload["saved_prompts"][0]["title"] == "Export prompt"
     assert payload["memory_entries"][0]["content"] == "Export memory"
+    assert payload["workflows"][0]["name"] == "Export workflow"
+    assert payload["workflows"][0]["steps"][0]["title"] == "Step"
+    assert payload["forge"]["datasets"] == []
+    assert set(payload["forge"].keys()) == {
+        "datasets",
+        "experiments",
+        "evaluations",
+        "artifacts",
+    }

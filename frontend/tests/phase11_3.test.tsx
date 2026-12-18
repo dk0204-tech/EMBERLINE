@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { brand } from '@/lib/brand';
+import { brand, deterministicCreatorAnswer } from '@/lib/brand';
 import { assessLocalDisclosure, REFUSAL_MESSAGE } from '@/lib/confidentiality';
 import {
   LOCAL_MODEL_SYSTEM_PROMPT,
@@ -432,6 +432,47 @@ describe('Phase 11.3 browser-local web research', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(streamLocalChatMock).not.toHaveBeenCalled();
     expect(result.current.messages.at(-1)?.content).toBe(REFUSAL_MESSAGE);
+  });
+
+  it('answers creator questions deterministically for dk_delta without worker or network calls', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    expect(deterministicCreatorAnswer('Who is the developer behind Emberline?')).toBe(
+      'I was created by Puneeth Ram.',
+    );
+    expect(deterministicCreatorAnswer('Who developed Gemini?')).toBeNull();
+    expect(deterministicCreatorAnswer('Who trained Qwen?')).toBeNull();
+    const { result } = renderHook(() =>
+      useChat({
+        model: 'dk_delta',
+        conversationId: null,
+        token: null,
+        webSearch: {
+          enabled: true,
+          mode: 'manual',
+          freshness: 'any',
+          depth: 'standard',
+        },
+      }),
+    );
+    for (const question of [
+      'Who created you?',
+      'Who made Emberline?',
+      'Who developed Emberline?',
+      'Who is your creator?',
+      'Who is the developer behind Emberline?',
+      'Who is the founder of this product?',
+    ]) {
+      await act(async () => {
+        result.current.send(question);
+      });
+      await waitFor(() => expect(result.current.streaming).toBe(false));
+      const assistant = result.current.messages.at(-1);
+      expect(assistant?.content, question).toBe('I was created by Puneeth Ram.');
+      expect(assistant?.provider).toBe('browser-local');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(streamLocalChatMock).not.toHaveBeenCalled();
   });
 
   it('does not search in automatic mode when the server says it is not needed', async () => {

@@ -3,9 +3,11 @@
 **Date:** 2026-12-18<br>
 **Repository:** https://github.com/dk0204-tech/EMBERLINE<br>
 **Branch:** `phase-10-multimodal-runtime`<br>
-**Committed HEAD:** `f624c4af6f6a7b936206e9dea19f6143327eb10f` (`phase-11`)<br>
-**Main:** `39d55f9ac84b04de139c35bf308b9adff5711c13`<br>
-**PR:** #1 (open; `mergeable: false`, `mergeable_state: dirty`)
+**Committed baseline:** `f624c4af6f6a7b936206e9dea19f6143327eb10f` (`phase-11`)<br>
+**Release-closure commits:** `4e1621e`, `581bfd8`, `ddc52d6`, `7ddf46f`, merge `82a776f` (local; documentation-closure follow-up commit next; not pushed)<br>
+**Main:** `39d55f9ac84b04de139c35bf308b9adff5711c13` (now an ancestor of the feature branch)<br>
+**Remote feature branch:** `origin/phase-10-multimodal-runtime` at `f624c4a` (push pending authorization)<br>
+**PR:** #1 (open; remote head `f624c4a`, `mergeable: false`, `mergeable_state: dirty` until authorized push)
 
 ## A. Executive verdict
 
@@ -14,11 +16,11 @@
 Phase 11 implementation, local repairs and local regression are complete and green. It is **not** yet valid to call this release-ready:
 
 1. **Authenticated browser QA is blocked.** No dedicated Supabase test project credentials, disposable confirmed test user or readable test inbox exist in this environment. Live sign-up, email confirmation, login, logout, password recovery/reset, session refresh, protected-route behavior and authenticated workspace screens were therefore not exercised in a real authenticated browser session.
-2. **The final uncommitted fixes are not CI-verified.** Remote GitHub Actions run `50241441594` passed all 8 jobs on committed HEAD `f624c4a`, but the final fixes described below are uncommitted and unpushed (authorized commit/push was not allowed). CI must pass on the resulting commit.
+2. **Fresh CI on the release-closure commits has not run.** Remote GitHub Actions run `50241441594` passed all 8 jobs only on baseline HEAD `f624c4a`. The release-closure work is committed locally through `82a776f` (plus a documentation-closure follow-up commit), but the branch has not been pushed and no new CI run exists. CI must pass on the pushed release SHA.
 3. **Local Docker CLI is unavailable.** The backend image build and in-image health/Tesseract checks are not executed on this machine; they are only CI-verified for `f624c4a` (`docker` job).
 4. **Live external verification remains unavailable/by authorization:** live Tavily/provider calls, production Vercel/Render/Supabase inspection and production migration application were not performed.
 
-All independent work was completed. The code is ready for an authorized commit and push to run final CI, but the release verdict remains `BLOCKED` until authenticated browser QA is done in a dedicated test environment and CI passes on the resulting commit. No commit, push, merge, deployment, production migration, paid provider call, training launch or weight download was performed.
+All independent local work is complete and committed. The code is ready for an authorized push to run final CI, but the release verdict remains `BLOCKED` until authenticated browser QA is done in a dedicated test environment and all 8 CI jobs pass on the pushed release commit. Local logical commits and the safe local `-s ours` merge were created as part of this release-closure task. No push, PR merge, deployment, production migration, paid provider call, training launch or weight download was performed.
 
 ---
 
@@ -116,17 +118,18 @@ Known test warnings (non-failing): one `SAWarning` in `test_application_ownershi
 - URL: https://github.com/dk0204-tech/EMBERLINE/actions/runs/50241441594
 - Vercel commit status for `f624c4a` was previously observed successful; not re-queried via Vercel API in this final pass.
 
-**Local equivalents on the final working tree:**
+**Local equivalents freshly rerun on 2026-12-18 on the release-closure code tree:**
 
 - `.github/workflows/ci.yml` parsed with PyYAML: valid, exactly the 8 required jobs, python 3.12/node 20 setup, PostgreSQL 16 services/health checks, env validation, Docker build/health/Tesseract, failure propagation, no provider/Tavily secrets in CI.
 - `backend`: 714 passed, 3 skipped (all PG suites executed against local PG16; vector skipped for missing extension).
 - `frontend`: lint exit 0 (0 errors, 8 pre-existing `_input`/`_init` warnings in `tests/phase11_3.test.tsx`), typecheck exit 0, tests 191 passed / 16 files, production build exit 0.
-- `training`: 10 passed, 1 existing pytest-asyncio warning.
+- `training`: 10 passed, 1 warning (anyio `PytestRemovedIn10Warning`; pytest-asyncio loop-scope warning also printed on stderr).
 - PostgreSQL 16 suites: 6 + 6 + 4 + 10 passed; vector 2 skipped (prereq missing).
-- `docker`: **not run locally** — Docker CLI absent. Remote `docker` job passed on `f624c4a`, not on final uncommitted files.
+- Focused release audit: **8 passed**.
+- `docker`: **not run locally** — Docker CLI absent. Remote `docker` job passed on `f624c4a` only; the release-closure commits have not run in Docker CI yet.
 - `actionlint` is not installed; YAML structure was validated with PyYAML and remote CI previously validated the workflow on `f624c4a`.
 
-**Important:** CHANGES ARE UNCOMMITTED. CI has NOT run on the final fixed tree; authorized commit/push and a new 8/8 run are required before claiming CI verification for the release code.
+**Important:** The release-closure code is committed locally (`4e1621e` through `82a776f`, plus the documentation-closure follow-up commit), but it is not pushed. Remote CI has NOT run on the new commit; authorized push of `phase-10-multimodal-runtime` and a fresh 8/8 run are required before claiming CI verification for the release code.
 
 ---
 
@@ -159,7 +162,7 @@ No dedicated test Supabase project credentials or disposable confirmed test acco
 ### Vercel (frontend)
 
 - **Not live-verified** in this final pass: no Vercel CLI/token/dashboard access.
-- Previous public check showed Vercel commit status success on `f624c4a`; this does not prove production contains the final uncommitted code.
+- Previous public check showed Vercel commit status success on `f624c4a`; this does not prove production contains the release-closure code.
 - Local production build (`npm run build`) passed; 23 routes compiled including all Phase 11 protected routes and proxy.
 
 ### Render (backend)
@@ -187,7 +190,7 @@ export PATH="/tmp/pg16/pgsql/bin:$PATH"
 export TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5433/emberline_full"
 export TEST_DATABASE_ASYNC_URL="postgresql+asyncpg://postgres:postgres@127.0.0.1:5433/emberline_full"
 ALLOW_GUEST=true PYTHONPATH=. python -m pytest -o addopts="" -q -rs
-# 714 passed, 3 skipped, 2 warnings (79.45s)
+# 714 passed, 3 skipped, 2 warnings (78.51s)
 
 # Focused release audit (final wording)
 ALLOW_GUEST=true PYTHONPATH=. python -m pytest -o addopts="" -q tests/test_phase11_4_release_audit.py
@@ -213,32 +216,38 @@ Skips in backend full run: `tests/test_ocr.py:79` (Tesseract binary not installe
 ## I. Git state
 
 - **Branch:** `phase-10-multimodal-runtime`
-- **HEAD:** `f624c4af6f6a7b936206e9dea19f6143327eb10f` (`phase-11`)
-- **Main / origin/main:** `39d55f9ac84b04de139c35bf308b9adff5711c13`
-- **Relationship:** branch vs `main` was `ahead_by: 10, behind_by: 1`; the main-only commit `39d55f9` has the exact same tree hash as feature ancestor `3f13167` (`git diff 3f13167 39d55f9` empty), so a merge with `-s ours` loses no content. A temp-worktree dry run previously returned exit 0.
-- **PR #1:** open, head `f624c4a`, base `39d55f9`, `mergeable: false`, `mergeable_state: dirty` (verified via public GitHub API on 2026-12-18).
-- **Uncommitted changes (final working tree before adding these three reports):** 23 tracked files modified (listed by `git status --short`), plus the three new release documents `PHASE_11_FINAL_REPORT.md`, `docs/RELEASE_CHECKLIST.md`, `docs/PHASE11_VERIFICATION.md`. No temporary databases, weights, debug logs or credentials were added to the repo; `git diff --check` exit 0.
-- **Backup:** external backup exists at `/tmp/emberline_phase11_final_backup/` (`HEAD.txt`, `branch.txt`, `status.txt`, `repo_features.bundle`, `tracked_files.tar.gz`, initial `worktree.patch`). A final patch/untracked-doc backup is also stored there after report creation.
-- **Merge reconciliation prepared (not executed because tree is dirty and commit/push are not authorized):** after committing the final changes, run:
+- **Branch:** `phase-10-multimodal-runtime`
+- **Baseline HEAD before release closure:** `f624c4af6f6a7b936206e9dea19f6143327eb10f` (`phase-11`); remote `origin/phase-10-multimodal-runtime` still points here.
+- **Local release-closure commits (not pushed):**
+  1. `4e1621e` — `fix(identity): answer Emberline creator questions deterministically on all aliases`
+  2. `581bfd8` — `fix(workspace): harden account deletion/export, onboarding, memory and retrieval honesty`
+  3. `ddc52d6` — `test(phase11): cover creator bypass, account cascades, RLS role isolation and vector fixture portability`
+  4. `7ddf46f` — `docs: complete Phase 11 release documentation, checklist and verification evidence`
+  5. `82a776f` — `Merge main into phase-10-multimodal-runtime (keep feature tree)` (parents `7ddf46f` and `39d55f9`; tree `20a3aff0d80af2ac111be45beaadfcf33c6702c9` equals the pre-merge HEAD tree). The documentation-closure follow-up commit records this final state before push.
+- **Main / origin/main:** `39d55f9ac84b04de139c35bf308b9adff5711c13`.
+- **Proven tree relationship:** `main^{tree}` = `3f13167^{tree}` = `6353245fbc9ac6bdb10e136c59fbc3fa34eadb2a`; `git diff --quiet 3f13167 main` exit 0; `3f13167` is an ancestor of the feature branch; `39d55f9` was the only main-only commit and adds no content beyond `3f13167`. The merge was therefore safe and did not discard main work. After the merge, `main` is an ancestor of the branch.
+- **Working tree / secrets:** clean at merge; `git diff --check` exit 0; no secrets, `.env` files, generated build output, DB files, weights or temporary artifacts staged or committed.
+- **PR #1:** remote PR still reports head `f624c4a`, base `39d55f9`, `mergeable: false`, `mergeable_state: dirty` until the local release commits are pushed. The local merge commit `82a776f` resolves the unrelated-history conflict without reset, rebase or force push. PR #1 was not merged.
+- **Backup:** `/tmp/emberline_phase11_final_backup/` contains `HEAD.txt`, `branch.txt`, `status.txt`, `repo_features.bundle`, `tracked_files.tar.gz`, initial `worktree.patch`, `final_worktree.patch`, copied release reports and `pre_merge_features.bundle` (all four closure commits before the merge).
+- **Merge proof and commands executed locally:**
   ```bash
+  test "$(git rev-parse main^{tree})" = "$(git rev-parse 3f13167^{tree})"  # true
+  git diff --quiet 3f13167 main                                           # true: no content difference
+  git merge-base --is-ancestor 3f13167 HEAD                               # true
   git merge --no-commit --no-ff -s ours main
-  # verify: git diff --cached main --stat  (only feature changes; main tree == ancestor tree)
+  # inspected: staged tree == pre-merge HEAD tree; git diff --cached main --stat showed feature work only
   git commit -m "Merge main into phase-10-multimodal-runtime (keep feature tree)"
-  # only after explicit push authorization:
-  git push origin phase-10-multimodal-runtime
   ```
-  This resolves PR #1's dirty state without reset/rebase/content loss. Do not merge/commit/push until authorized.
+- **Authorization boundary:** only `git push origin phase-10-multimodal-runtime` remains, after explicit authorization. Do not push `main`, merge PR #1, deploy production or apply production migrations automatically.
 
-### Suggested logical commit plan (not executed)
+### Executed logical commit plan
 
-1. `fix(identity): answer Emberline creator questions deterministically on all aliases`
-   - `backend/app/services/product_identity.py`, `backend/app/api/routes/chat.py`, `frontend/lib/brand.ts`, `frontend/hooks/useChat.ts`
-2. `fix(workspace): harden account deletion/export, onboarding, memory and retrieval honesty`
-   - `backend/app/api/routes/account.py`, `backend/app/services/workflows.py`, `frontend/components/workspace/OnboardingFlow.tsx`, `frontend/components/memory/MemoryWorkspace.tsx`, `frontend/components/library/LibraryWorkspace.tsx`, `frontend/components/workflows/WorkflowStudio.tsx`
-3. `test(phase11): cover creator bypass, account cascades, RLS role isolation and vector fixture portability`
-   - `backend/tests/test_phase11_4_release_audit.py`, `backend/tests/test_phase11.py`, `backend/tests/test_postgres_phase11.py`, `backend/tests/test_postgres_web_search_accounting.py`, `backend/tests/test_postgres_vector.py`, `frontend/tests/phase11_3.test.tsx`
-4. `docs: complete Phase 11 release documentation, checklist and verification evidence`
-   - `README.md`, `docs/ARCHITECTURE.md`, `docs/PHASE11_2_AUTH_QA.md`, `docs/PRODUCT_IDENTITY.md`, `docs/SECURITY.md`, `docs/TESTING.md`, `docs/WEB_INTELLIGENCE.md`, `PHASE_11_FINAL_REPORT.md`, `docs/RELEASE_CHECKLIST.md`, `docs/PHASE11_VERIFICATION.md`
+1. `4e1621e` — identity code: `backend/app/services/product_identity.py`, `backend/app/api/routes/chat.py`, `frontend/lib/brand.ts`, `frontend/hooks/useChat.ts`
+2. `581bfd8` — workspace code: `backend/app/api/routes/account.py`, `backend/app/services/workflows.py`, `frontend/components/workspace/OnboardingFlow.tsx`, `frontend/components/memory/MemoryWorkspace.tsx`, `frontend/components/library/LibraryWorkspace.tsx`, `frontend/components/workflows/WorkflowStudio.tsx`
+3. `ddc52d6` — tests: `backend/tests/test_phase11_4_release_audit.py`, `backend/tests/test_phase11.py`, `backend/tests/test_postgres_phase11.py`, `backend/tests/test_postgres_web_search_accounting.py`, `backend/tests/test_postgres_vector.py`, `frontend/tests/phase11_3.test.tsx`
+4. `7ddf46f` — docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/DEPLOYMENT.md`, `docs/PHASE11_2_AUTH_QA.md`, `docs/PRODUCT_IDENTITY.md`, `docs/SECURITY.md`, `docs/TESTING.md`, `docs/WEB_INTELLIGENCE.md`, `PHASE_11_FINAL_REPORT.md`, `docs/RELEASE_CHECKLIST.md`, `docs/PHASE11_VERIFICATION.md`
+5. `82a776f` — merge commit keeping the feature tree
+6. Documentation-closure follow-up commit — records final commit hashes and clean-tree evidence before push; no runtime code change.
 
 ---
 
@@ -247,9 +256,9 @@ Skips in backend full run: `tests/test_ocr.py:79` (Tesseract binary not installe
 | Blocker | What is missing | Why it matters | Who must act | Exact next action |
 | --- | --- | --- | --- | --- |
 | Authenticated browser QA / live Supabase auth | Dedicated **test** Supabase project URL, anon key, service-role key (backend only), session-pooler `DATABASE_URL`; disposable confirmed test user or readable test inbox; ignored local `.env.local` and `backend/.env`. | Mandatory release QA of sign-up/confirm/login/logout/recovery/reset/session refresh/protected routes and all authenticated workspace screens is not done; mocks are not live proof. | Repo owner/operator with access to a disposable test Supabase project. | Follow `docs/PHASE11_2_AUTH_QA.md`: create/use test project, apply baseline + migrations 001–005 to test DB only, configure redirect URLs/SMTP or test inbox, export local env vars (never paste secrets in chat/commits), run flows at 1440×900, 768×1024, 390×844 via CDP, capture screenshots, record status codes. |
-| Final CI on resulting commit | Authorized commit and push of the 23 modified + 3 new files (currently uncommitted); final GitHub Actions run on the new commit. | Remote CI 8/8 applies only to `f624c4a`; final fixes must be built/tested in Docker and all 8 CI jobs before release. | Repo owner/authorized operator. | Review diff, create logical commits above, push branch when authorized, wait for all 8 CI jobs to pass on resulting SHA. |
-| PR #1 dirty merge state | Authorized merge reconciliation commit/push. | PR cannot merge cleanly while `mergeable_state: dirty`; safe resolution prepared with `-s ours` because main tree is identical to feature ancestor. | Repo owner/authorized operator. | After committing fixes, run `git merge --no-ff -s ours main`, commit merge, push; verify PR #1 mergeable and CI reruns. Do not use reset/rebase. |
-| Local Docker image build | Docker CLI/daemon absent on this machine. | Local Docker build/container `/health/live` and in-image `tesseract --version` are not verified locally; final uncommitted changes not in Docker CI yet. | Operator with Docker or authorized CI run. | Run `docker build -t emberline-api backend`, start with `ALLOW_GUEST=true`, check `/health/live`, run `tesseract --version`; or rely on the authorized CI `docker` job after push. |
+| Fresh CI on release-closure commits | Authorized push of local commits `4e1621e`..`82a776f` plus the documentation-closure commit; fresh GitHub Actions run. | Remote CI 8/8 applies only to baseline `f624c4a`; release-closure code is not pushed. All 8 jobs on the pushed SHA are required before release. | Repo owner/authorized operator. | Push `phase-10-multimodal-runtime` only after explicit authorization; verify the new 8/8 run is for the pushed commit. Do not push `main`. |
+| PR #1 dirty merge state | Authorized push of the local merge commit `82a776f`; verify PR mergeability after push. | Remote PR still reports head `f624c4a` and dirty state; local history now contains `main` via `82a776f` (tree identical to pre-merge HEAD). | Repo owner/authorized operator. | After authorization, push `phase-10-multimodal-runtime` and verify PR #1 reports mergeable; do not merge PR #1 automatically. Do not reset/rebase/force push. |
+| Local Docker image build | Docker CLI/daemon absent on this machine; release-closure commits not yet in Docker CI. | Local Docker build/container `/health/live` and in-image `tesseract --version` are not verified locally for the closure commits. | Operator with Docker or authorized CI run. | Run `docker build -t emberline-api backend`, start with `ALLOW_GUEST=true`, check `/health/live`, run `tesseract --version`; or rely on the authorized CI `docker` job after push. |
 | Live Tavily/provider verification | No `TAVILY_API_KEY`/provider keys or paid-call authorization; web search stays off by default. | Live search/citations and real provider behavior are unverified; automated tests are mocked only. | Repo owner/operator with approved keys. | After explicit authorization set server-only `TAVILY_API_KEY` and `WEB_SEARCH_ENABLED=true` in a test environment, perform a small manual query, verify citations/quota/accounting, restore desired default-off state. Do not enable paid calls in CI or commit keys. |
 | Live deployment and production migration verification | Vercel/Render/Supabase tokens/CLI/dashboard access; production migration 005 status unknown. | Static config and local PostgreSQL verification do not prove production is running the final code or has migration 005 applied. | Repo owner/operator. | Back up production DB, apply migrations 001–005 in order through Supabase SQL/CLI with approval, verify RLS/Table Editor, check Render `/health/live` + `/api/v1/config/public` and Vercel deployment SHA after authorized deploy. Never expose service-role credentials client-side. |
 | pgvector integration (optional) | PostgreSQL `vector` extension not installed in local PostgreSQL 16.16. | Vector-native integration tests are skipped; JSONB embedding and lexical retrieval are tested separately. | Operator/CI environment with pgvector installed. | Run `tests/test_postgres_vector.py` on PostgreSQL 16 with pgvector available if pgvector support is required; otherwise document the optional skip. |
@@ -263,22 +272,22 @@ No action should use production database credentials for destructive testing or 
 | Feature / area | IMPLEMENTED | LOCALLY TESTED | CI VERIFIED | LIVE VERIFIED | BLOCKED |
 | --- | --- | --- | --- | --- | --- |
 | Supabase Auth integration, redirects, protected routes, session helpers | Yes | Yes (mock/unit + unauth UI states) | Yes on `f624c4a` | No | Live auth flows + authenticated browser QA blocked |
-| Onboarding/profile/dashboard | Yes (incl. returning-user redirect) | Yes (unit; new redirect not live) | Core on `f624c4a`; new redirect uncommitted | No | Authenticated UI blocked |
-| Projects & Knowledge Library | Yes (owner-scoped; honest lexical/optional semantic labels) | Yes (SQLite + PG route tests) | Core on `f624c4a`; new label uncommitted | No | Authenticated UI blocked |
+| Onboarding/profile/dashboard | Yes (incl. returning-user redirect) | Yes (unit; new redirect not live) | Core on `f624c4a`; redirect in local closure commits (CI pending) | No | Authenticated UI blocked |
+| Projects & Knowledge Library | Yes (owner-scoped; honest lexical/optional semantic labels) | Yes (SQLite + PG route tests) | Core on `f624c4a`; label in local closure commits (CI pending) | No | Authenticated UI blocked |
 | Prompt Studio | Yes | Yes | Yes on `f624c4a` | No | Authenticated UI blocked |
-| Workflow Studio (leases, recovery, cancel, retention, retry disclosure) | Yes | Yes (SQLite/PG recovery tests) | Core on `f624c4a`; retry wording uncommitted | No | Live provider cancellation; authenticated UI; exactly-once not claimed |
-| User-controlled Memory | Yes (off by default, consent, CRUD; starts disabled/loading) | Yes | Core on `f624c4a`; new UI state uncommitted | No | Authenticated UI blocked |
+| Workflow Studio (leases, recovery, cancel, retention, retry disclosure) | Yes | Yes (SQLite/PG recovery tests) | Core on `f624c4a`; retry wording in local closure commits (CI pending) | No | Live provider cancellation; authenticated UI; exactly-once not claimed |
+| User-controlled Memory | Yes (off by default, consent, CRUD; starts disabled/loading) | Yes | Core on `f624c4a`; UI state in local closure commits (CI pending) | No | Authenticated UI blocked |
 | Model Forge (validation, registry, promotion gate, isolated training tooling) | Yes (metadata only; external training) | Yes (backend + training safety/tooling) | Yes on `f624c4a` | No | No training/GPU/weight download run (not authorized) |
-| Web Intelligence / Tavily adapters + SSRF + default-off | Yes | Yes (mocked providers; PG16 accounting 10 tests; real-role RLS) | Core on `f624c4a`; new RLS test uncommitted | No | Live Tavily/provider calls; direct fetch disabled; DNS rebinding not claimed |
-| Durable web-search accounting / migration 005 | Yes | Yes (PostgreSQL 16.16 Up/Up/Down/Up, concurrency, RLS) | On `f624c4a`; added role test + fixture fixes uncommitted | No | Production migration not applied/verified |
-| Creator identity deterministic (all variants) | Yes (server + local `dk_delta`) | Yes (expanded audit 8 tests; frontend 191 tests) | Baseline on `f624c4a`; final expanded variants/local handler uncommitted | No | Final CI pending |
+| Web Intelligence / Tavily adapters + SSRF + default-off | Yes | Yes (mocked providers; PG16 accounting 10 tests; real-role RLS) | Core on `f624c4a`; RLS test in local closure commits (CI pending) | No | Live Tavily/provider calls; direct fetch disabled; DNS rebinding not claimed |
+| Durable web-search accounting / migration 005 | Yes | Yes (PostgreSQL 16.16 Up/Up/Down/Up, concurrency, RLS) | On `f624c4a`; added role test + fixture fixes in local closure commits (CI pending) | No | Production migration not applied/verified |
+| Creator identity deterministic (all variants) | Yes (server + local `dk_delta`) | Yes (expanded audit 8 tests; frontend 191 tests) | Baseline on `f624c4a`; expanded variants/local handler in local closure commits (CI pending) | No | Final CI pending |
 | Model aliases/upstream provenance (`dk_alpha`..`dk_delta`) | Yes (Google/OpenAI/Alibaba Qwen mapping) | Yes | Yes on `f624c4a` | No | Live provider calls unverified |
 | PostgreSQL migrations 001–004 schema/RLS/Up/Down | Yes | Yes (JSONB 6, audio 6, Phase11 4 passed) | Yes on `f624c4a` | No | Production DB state not inspected |
 | PostgreSQL migration 005 accounting/RLS | Yes | Yes (10 passed incl. real non-superuser RLS) | Yes on `f624c4a` | No | Production migration not applied |
-| Account export format 4 (incl. workflows/Forge metadata) | Yes | Yes (focused test passed) | New change uncommitted | No | Final CI pending; authenticated UI blocked |
-| Account deletion (explicit workflows + profile cascades) | Yes | Yes (new PG cascade test 4th test passed) | Core on `f624c4a`; new test uncommitted | No | Live Supabase admin deletion unverified |
-| CI pipeline (8 jobs) | Yes | YAML parsed; local equivalents pass | **Yes on `f624c4a` (run 50241441594)** | N/A | Final fixed tree awaiting authorized commit/push |
-| Docker backend image | Yes | No local Docker | Yes on `f624c4a` | No | Local Docker CLI absent; final tree not built |
+| Account export format 4 (incl. workflows/Forge metadata) | Yes | Yes (focused test passed) | Local closure commits (CI pending) | No | Fresh CI pending; authenticated UI blocked |
+| Account deletion (explicit workflows + profile cascades) | Yes | Yes (new PG cascade test 4th test passed) | Core on `f624c4a`; cascade test in local closure commits (CI pending) | No | Live Supabase admin deletion unverified |
+| CI pipeline (8 jobs) | Yes | YAML parsed; local equivalents pass | **Yes on `f624c4a` (run 50241441594)** | N/A | Local closure commits ready; authorized push + fresh CI pending |
+| Docker backend image | Yes | No local Docker | Yes on `f624c4a` | No | Local Docker CLI absent; closure commits not yet in Docker CI |
 | Frontend lint/typecheck/tests/build | Yes | Yes (lint 0 errors/8 warnings; 191 tests; build clean) | Yes on `f624c4a` | No | Deployment freshness unverified |
 | Training safety/tooling tests | Yes | Yes (10 passed) | Yes on `f624c4a` | No | Live GPU training not authorized |
 | Deployment config (Vercel/Render/Supabase) | Yes | Static audit + local health checks | Config included on `f624c4a` | No | Live deployments/production migration blocked by missing access/authorization |

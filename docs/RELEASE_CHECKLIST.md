@@ -2,35 +2,30 @@
 
 **Purpose:** gate a Phase 11 release without hiding blocked items.<br>
 **Owner:** Puneeth Ram / authorized release operator.<br>
-**Status date:** 2026-12-18. **Do not deploy or apply production migrations without explicit authorization.**
+**Status date:** 2026-12-18. **Local release commits and safe merge are prepared; push/CI and authenticated QA remain pending. Do not deploy or apply production migrations without explicit authorization.**
 
 Legend: `[x]` verified in this checkout/local environment; `[ ]` owner/operator action required; `[BLOCKED]` cannot be completed with current credentials/infrastructure/authorization.
 
 ## 1. Code and repository
 
 - [x] Working tree changes reviewed; `git diff --check` exit 0; no secrets, DB files, weights, temp log or debug artifacts in repo.
-- [x] External backup created: `/tmp/emberline_phase11_final_backup/` (HEAD/branch/status, feature bundle, tracked files archive, patches).
-- [ ] Review and commit final changes in logical groups (see `PHASE_11_FINAL_REPORT.md` section I).
-- [ ] Reconcile PR #1 dirty state safely (no reset/rebase/force push):
-  ```bash
-  git merge --no-commit --no-ff -s ours main
-  # verify staged diff; main 39d55f9 has same tree as ancestor 3f13167
-  git commit -m "Merge main into phase-10-multimodal-runtime (keep feature tree)"
-  ```
-- [ ] Push branch (`git push origin phase-10-multimodal-runtime`) **only after explicit authorization**.
-- [ ] Confirm PR #1 is mergeable and base/head are the expected commits; do not merge PR #1 until authorized.
+- [x] External backup verified/updated: `/tmp/emberline_phase11_final_backup/` (HEAD/branch/status, feature bundles including `pre_merge_features.bundle`, tracked files archive, final patch and copied reports).
+- [x] Final changes committed in logical groups: `4e1621e` identity, `581bfd8` workspace, `ddc52d6` tests, `7ddf46f` docs (see `PHASE_11_FINAL_REPORT.md` section I). `git diff --cached --check` passed for each commit.
+- [x] PR #1 dirty state reconciled **locally** without reset/rebase/force push: verified `main^{tree}` equals `3f13167^{tree}` (`6353245...`) and `git diff 3f13167 main` is empty; executed `git merge --no-commit --no-ff -s ours main`, verified staged tree equals pre-merge HEAD tree, and committed merge `82a776f`.
+- [ ] Push branch (`git push origin phase-10-multimodal-runtime`) **only after explicit authorization**. Do not push `main`.
+- [ ] After push, confirm PR #1 is mergeable, head is the pushed release commit and base is `39d55f9`; do not merge PR #1 until authorized.
 
 ## 2. Local verification gate (final tree)
 
 - [x] Backend full regression with disposable PostgreSQL 16.16: **714 passed, 3 skipped** (OCR host skip + 2 pgvector skips).
-- [x] Training tests: **10 passed**.
+- [x] Training tests: **10 passed, 1 warning** (fresh rerun on release-closure tree).
 - [x] Frontend lint: exit 0 (0 errors, 8 pre-existing test warnings).
 - [x] Frontend typecheck: exit 0.
 - [x] Frontend tests: **16 files, 191 tests passed**.
 - [x] Frontend production build: exit 0.
 - [x] Focused release audit tests: **8 passed**.
 - [x] CI YAML parses with PyYAML and contains exactly 8 required jobs.
-- [ ] Rerun these commands if any file changes after this checklist snapshot; record new outputs in `docs/PHASE11_VERIFICATION.md`.
+- [x] Fresh rerun on 2026-12-18 after all release-closure edits: backend, focused audit, training, frontend lint/typecheck/tests/build, four PostgreSQL suites and YAML validation; results recorded in `docs/PHASE11_VERIFICATION.md`.
 
 ## 3. Database and migration gate
 
@@ -52,7 +47,7 @@ Legend: `[x]` verified in this checkout/local environment; `[ ]` owner/operator 
 ## 4. CI and Docker gate
 
 - [x] Remote GitHub Actions on committed `f624c4a`: run `50241441594` — all 8 jobs success (`backend`, `frontend`, `training`, `docker`, `postgres-jsonb`, `postgres-audio`, `postgres-phase11`, `postgres-web-search-accounting`).
-- [ ] **Final tree CI:** rerun all 8 jobs on the new release commit after authorized push; all 8 must pass. Do not mark release CI-verified before this.
+- [ ] **Final tree CI:** local release-closure commits are not pushed; rerun all 8 jobs on the pushed release commit after authorized push. All 8 must pass; do not mark release CI-verified before this.
 - [BLOCKED] Local Docker build (Docker CLI absent).
 - [ ] If Docker is available locally before release, run:
   ```bash
@@ -97,7 +92,7 @@ Do not use a real production user account or production data for any destructive
 - [x] RLS migration 005 default-deny verified with real non-superuser role; backend owner role works.
 - [x] Account export v4 owner-scoped (incl. workflows/Forge metadata); deletion explicit workflow cleanup + cascade test; incomplete Storage/Auth cleanup never reports completed.
 - [ ] After authenticated QA, confirm no secrets/personal data appear in screenshots, browser console, network logs or exported files; confirm service-role key absent from browser bundles.
-- [ ] Recheck `pip-audit -r backend/requirements.txt` and `npm audit --audit-level=high` in final CI (passed on `f624c4a`; final tree pending).
+- [ ] Recheck `pip-audit -r backend/requirements.txt` and `npm audit --audit-level=high` in final CI (passed on baseline `f624c4a`; fresh CI on release commit pending).
 
 ## 7. Deployment configuration and live release gate
 

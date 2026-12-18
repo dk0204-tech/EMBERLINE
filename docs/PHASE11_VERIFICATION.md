@@ -2,16 +2,17 @@
 
 **Date:** 2026-12-18<br>
 **Workspace:** `C:\Users\ADMIN\Documents\GitHub\EMBERLINE` (Windows, Git Bash)<br>
-**Committed HEAD:** `f624c4af6f6a7b936206e9dea19f6143327eb10f` (`phase-10-multimodal-runtime`)<br>
-**Final working tree:** uncommitted changes; no commit, push, merge, deploy, production migration or paid provider call was performed.
+**Committed baseline:** `f624c4af6f6a7b936206e9dea19f6143327eb10f` (`phase-11`, also remote feature HEAD)<br>
+**Local release-closure commits:** `4e1621e`, `581bfd8`, `ddc52d6`, `7ddf46f`, merge `82a776f` (not pushed; documentation-closure follow-up commit next)<br>
+**Final working tree:** clean; no push, deployment, production migration, paid provider call, training launch or weight download was performed. Local commits and the safe `-s ours` merge were performed as part of this release-closure task.
 
-Verdict: **BLOCKED** — local implementation and regression are green, but authenticated browser QA requires a dedicated test Supabase setup and the final uncommitted tree requires authorized commit/push/CI. See `PHASE_11_FINAL_REPORT.md` for the full verdict and matrix.
+Verdict: **BLOCKED** — local implementation, regression and safe local Git reconciliation are complete, but authenticated browser QA requires a dedicated test Supabase setup and all 8 CI jobs must pass on the pushed release commit. See `PHASE_11_FINAL_REPORT.md` for the full verdict and matrix.
 
 ## 1. Environment and preservation
 
 - Python `3.14.5`, Node `v26.13.1`, npm `11.20`, Next.js `16.5.1`.
 - Initial Git state recorded: branch `phase-10-multimodal-runtime`, HEAD `f624c4a`, main `39d55f9`, clean tree at backup time.
-- External backup: `/tmp/emberline_phase11_final_backup/` with `HEAD.txt`, `branch.txt`, `status.txt`, `repo_features.bundle`, `tracked_files.tar.gz`, `worktree.patch` (empty initially because tree was clean). Final worktree patch/untracked report added after report creation.
+- External backup: `/tmp/emberline_phase11_final_backup/` with `HEAD.txt`, `branch.txt`, `status.txt`, `repo_features.bundle`, `tracked_files.tar.gz`, `worktree.patch` (empty initially because tree was clean), `final_worktree.patch`, copied release reports and `pre_merge_features.bundle` (all four local closure commits before the merge).
 - Portable PostgreSQL 16.16 Windows binaries downloaded from EDB, checksum verified (`aef2668e9caf7cb7106335b57b098cb400afe9796912a28f9404de0f5d075ac1` for the zip), extracted to `/tmp/pg16`; disposable local trust-auth cluster on `127.0.0.1:5433` (never production).
 - No existing Phase 11 work was removed; no reset/clean/rebase/force push was used.
 
@@ -29,7 +30,7 @@ export TEST_DATABASE_ASYNC_URL="postgresql+asyncpg://postgres:postgres@127.0.0.1
 ALLOW_GUEST=true PYTHONPATH=. python -m pytest -o addopts="" -q -rs
 ```
 
-Result: **714 passed, 3 skipped, 2 warnings in 79.45s** (exit 0).
+Result: **714 passed, 3 skipped, 2 warnings in 78.51s** (exit 0), freshly rerun on 2026-12-18 on the release-closure tree.
 
 - Skips:
   - `tests/test_ocr.py:79` — Tesseract binary not installed on host.
@@ -73,9 +74,9 @@ cd training
 PYTHONPATH=.:../backend python -m pytest -o addopts="" -q
 ```
 
-Result: **10 passed, 1 warning** (exit 0). Warning: existing `pytest-asyncio` unset loop scope deprecation.
+Result: **10 passed, 1 warning** (exit 0). The summary warning is anyio `PytestRemovedIn10Warning` (`CallSpec2` rename); pytest-asyncio also prints its unset loop-scope deprecation on stderr.
 
-### Frontend (final tree after last JSX wording fix)
+### Frontend (release-closure tree)
 
 ```bash
 cd frontend
@@ -118,11 +119,12 @@ Results:
 
 - Workflow run `50241441594`: `completed` / `success` on `f624c4af6f6a7b936206e9dea19f6143327eb10f` (https://github.com/dk0204-tech/EMBERLINE/actions/runs/50241441594).
 - Jobs all `success`: `frontend`, `postgres-audio`, `training`, `backend`, `docker`, `postgres-jsonb`, `postgres-web-search-accounting`, `postgres-phase11`.
-- PR #1: `open`, `mergeable: false`, `mergeable_state: dirty`, head `f624c4a`, base `39d55f9`.
-- Main-only commit `39d55f9` has the same tree as feature ancestor `3f13167` (`git diff 3f13167 39d55f9` empty); safe merge resolution prepared with `git merge --no-ff -s ours main` after committing final changes. Not executed due uncommitted work and lack of commit/push authorization.
+- PR #1 remote state at the 2026-12-18 public API snapshot: `open`, `mergeable: false`, `mergeable_state: dirty`, head `f624c4a`, base `39d55f9`. It is not re-queried after local commits because nothing was pushed.
+- Main-only commit `39d55f9` has the same tree as feature ancestor `3f13167` (`main^{tree}` = `3f13167^{tree}` = `6353245fbc9ac6bdb10e136c59fbc3fa34eadb2a`; `git diff 3f13167 main` empty; no main-only content lost). Local merge commit `82a776f` was created with `git merge --no-commit --no-ff -s ours main`; its tree equals the pre-merge HEAD tree. `main` is now an ancestor of the branch.
+- Local release-closure commits: `4e1621e`, `581bfd8`, `ddc52d6`, `7ddf46f`, merge `82a776f`; not pushed. PR #1 mergeability will update only after authorized push.
 - CI YAML validated locally with PyYAML: exactly 8 required jobs present.
 
-**Caveat:** Remote CI covers `f624c4a`, not the final uncommitted fixes. Authorized commit/push and a fresh 8/8 CI run are required before release CI verification.
+**Caveat:** Remote CI covers baseline `f624c4a` only, not the local release-closure commits. Authorized push of `phase-10-multimodal-runtime` and a fresh 8/8 CI run on the pushed SHA are required before release CI verification.
 
 ## 6. Unauthenticated browser QA evidence
 
@@ -151,12 +153,12 @@ Results:
 ## 7. Blocked items and exact required inputs
 
 1. **Authenticated browser QA / live Supabase auth — BLOCKED.** Missing: dedicated test Supabase project URL, anon key, service-role key (backend only), session-pooler `DATABASE_URL`; disposable confirmed test user or readable test inbox; ignored local env files. Run `docs/PHASE11_2_AUTH_QA.md` against a test project only. This is the primary reason the final verdict is `BLOCKED` rather than release-ready.
-2. **Final CI on resulting commit — BLOCKED pending authorization.** 23 modified + 3 new files are uncommitted. Authorized operator must review, commit, push branch (and reconcile PR #1 with `-s ours` merge) and confirm 8/8 jobs pass on the new SHA.
-3. **Local Docker build — BLOCKED (no Docker CLI).** Remote `docker` job passed on `f624c4a`; final uncommitted files not built locally or in CI yet.
+2. **Fresh CI on release-closure commits — BLOCKED pending push authorization.** Local commits `4e1621e`..`82a776f` plus the documentation-closure commit exist; remote branch still points at `f624c4a`. Authorized operator must push `phase-10-multimodal-runtime` only and confirm all 8 jobs pass on the new SHA.
+3. **Local Docker build — BLOCKED (no Docker CLI).** Remote `docker` job passed on `f624c4a`; release-closure commits are not built locally or in CI yet.
 4. **Live deployment/production migration verification — BLOCKED (no tokens/CLI/dashboard access).** Vercel, Render and Supabase production state and migration 005 application are not verified; no production changes were made.
 5. **Live Tavily/provider verification — BLOCKED (no keys/paid authorization).** Web search remains disabled by default; no paid requests were made.
 6. **pgvector integration — BLOCKED by missing `vector` extension locally.** 2 tests skip cleanly; run on PostgreSQL 16 with pgvector if required.
 
 ## 8. Final verdict
 
-**BLOCKED** — local Phase 11 implementation, repairs, PostgreSQL 16 execution, full regression and safe unauthenticated UI checks are complete and passing. Phase 11 is **not release-ready** until authenticated browser QA is completed in a dedicated test Supabase environment and all 8 CI jobs pass on the resulting authorized commit. See `PHASE_11_FINAL_REPORT.md` and `docs/RELEASE_CHECKLIST.md`.
+**BLOCKED** — local Phase 11 implementation, repairs, PostgreSQL 16 execution, full regression, safe unauthenticated UI checks and safe local Git reconciliation (commits and merge `82a776f`) are complete and passing. Phase 11 is **not release-ready** until authenticated browser QA is completed in a dedicated test Supabase environment and all 8 CI jobs pass on the pushed release commit. See `PHASE_11_FINAL_REPORT.md` and `docs/RELEASE_CHECKLIST.md`.

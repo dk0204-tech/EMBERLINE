@@ -47,10 +47,19 @@ import type {
   WebSource,
 } from './types';
 
-export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000').replace(
-  /\/$/,
-  '',
-);
+// Resolve the API base URL. Production defaults to the Render backend; development
+// defaults to the local backend. An explicit NEXT_PUBLIC_API_BASE_URL always wins.
+// Direct process.env member access is required so Next.js can statically inline
+// these values into the client bundle at build time.
+const explicitApiBaseUrl = process.env.NEXT_PUBLIC_API_BASE_URL;
+const isProductionBuild = process.env.NODE_ENV === 'production';
+const defaultApiBaseUrl = isProductionBuild
+  ? 'https://emberline-api.onrender.com'
+  : 'http://localhost:8000';
+export const API_BASE_URL = (explicitApiBaseUrl && explicitApiBaseUrl.trim() !== ''
+  ? explicitApiBaseUrl
+  : defaultApiBaseUrl
+).trim().replace(/\/+$/, '');
 
 export class ApiError extends Error {
   code: string;
@@ -75,10 +84,14 @@ export async function apiRequest<T>(path: string, init?: RequestInit & { token?:
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+      throw new ApiError('The request was cancelled or timed out before the server responded.', 'timeout_error', 0);
+    }
     throw new ApiError(
-      'The API server is not reachable. Start the backend or check NEXT_PUBLIC_API_BASE_URL.',
+      'The API request could not be completed. This may be caused by a network failure, DNS issue, CORS rejection, or a Content Security Policy restriction.',
       'network_error',
+      0,
     );
   }
   if (!response.ok) {
@@ -177,9 +190,21 @@ export const api = {
   deleteDocument: (id: string, token: string) =>
     request<void>(`/api/v1/documents/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
   exportAccount: async (token: string): Promise<Blob> => {
-    const response = await fetch(`${API_BASE_URL}/api/v1/account/export`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE_URL}/api/v1/account/export`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch (error) {
+      if (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+        throw new ApiError('The export request was cancelled or timed out.', 'export_timeout', 0);
+      }
+      throw new ApiError(
+        'The API request could not be completed. This may be caused by a network failure, DNS issue, CORS rejection, or a Content Security Policy restriction.',
+        'network_error',
+        0,
+      );
+    }
     if (!response.ok) {
       let message = `The export failed with status ${response.status}.`;
       try {
@@ -305,10 +330,14 @@ export const api = {
         },
         body: JSON.stringify(payload),
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+        throw new ApiError('The request was cancelled or timed out before the server responded.', 'timeout_error', 0);
+      }
       throw new ApiError(
-        'The API server is not reachable. Start the backend or check NEXT_PUBLIC_API_BASE_URL.',
+        'The API request could not be completed. This may be caused by a network failure, DNS issue, CORS rejection, or a Content Security Policy restriction.',
         'network_error',
+        0,
       );
     }
     if (!response.ok) {
@@ -473,10 +502,15 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
     });
   } catch (error) {
     if ((error as Error).name === 'AbortError') return;
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      handlers.onError(new ApiError('The request was cancelled or timed out before the server responded.', 'timeout_error', 0));
+      return;
+    }
     handlers.onError(
       new ApiError(
-        'The API server is not reachable. Check that the backend is running.',
+        'The API request could not be completed. This may be caused by a network failure, DNS issue, CORS rejection, or a Content Security Policy restriction.',
         'network_error',
+        0,
       ),
     );
     return;

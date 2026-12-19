@@ -2,135 +2,346 @@
 
 **Date:** 2026-12-19<br>
 **Baseline:** `82a1c749382187e014ce631549a5cfbbd1124200` (Phase 11 candidate)<br>
-**Local branch:** `phase-12-development`<br>
-**Roadmap:** `docs/PHASE12_ROADMAP.md`
+**Current local HEAD:** `5ee0b7e5a75edbc348ded5553850a3549223e7cd` (Phase 12.1 collections commit, branch `phase-12-development`)<br>
+**Working tree:** uncommitted Phase 12 changes; not committed, pushed, merged or deployed.<br>
+**Roadmap:** `docs/PHASE12_ROADMAP.md` · **Tests:** `docs/PHASE12_TEST_REPORT.md`
 
-## 1. Scope selected: Knowledge Collections and Scoped Retrieval
-
-Discovery found no existing Phase 12 specification. The backend already contained the
-collections schema (`document_collections`, `collection_documents` from migration 002 with
-owner RLS), service functions and authenticated routes under `/api/v1/collections`, but
-the frontend had **zero** collections integration (no API client, no UI). That made a
-complete, genuinely useful vertical slice immediately available without a new migration or
-new paid dependency. Phase 12.1 wires that feature end-to-end and also fixes the verified
-Phase 11 desktop layout defect caused by the global `.sidebar` class.
-
-## 2. Architecture implemented
+## 1. Overall architecture
 
 ```text
-LibraryWorkspace (collections panel)
-  → phase11Api collections methods (Bearer user JWT)
-  → FastAPI /api/v1/collections routes (user_required)
-  → semantic_index collection services (owner-scoped queries)
-  → PostgreSQL document_collections / collection_documents (existing migration 002 RLS)
+Next.js Phase 11/12 workspace
+  ProjectDetailView · LibraryWorkspace · ChatWorkspace · ChatMessage
+        │ phase11Api / api (Bearer user JWT)
+        ▼
+FastAPI routes
+  /api/v1/projects/{id}/collections · /knowledge
+  /api/v1/collections · /{id}/documents · /{id}/search
+  /api/v1/documents (ingest, search, /{id}/pages, /{id}/reindex)
+  /api/v1/chat (context_scope + collection_id)
+        ▼
+Services
+  knowledge.py (project↔collection links, union docs, overview)
+  retrieval.py (scoped lexical/semantic/hybrid + metadata + dedupe + fallback)
+  semantic_index.py (existing embeddings + RRF hybrid)
+  project_context.py (chat scope resolution: auto/project/collection/global)
+  document_index.py (chunking, lexical full-text/keyword, numbered prompt context)
+  retrieval_evaluation.py (synthetic corpus + metrics + checks)
+        ▼
+PostgreSQL + RLS
+  project_collections (migration 006) · documents indexing columns
+  document_collections · collection_documents · project_documents
+  documents · document_chunks · document_embeddings
 ```
 
-Notes:
+Ownership is always derived from the verified Supabase token; project, collection,
+document and conversation IDs from requests are verified against the caller. The backend
+uses a privileged connection, so service filters are the primary isolation layer; RLS in
+migration 006 is the second layer for user-scoped direct database access.
 
-- Ownership comes only from the verified user token. Foreign collection IDs return 404
-  `collection_not_found`; foreign document IDs reject the whole add request with 404
-  `document_not_found`.
-- Collection search returns only passages from documents in that collection and reports the
-  actual retrieval method (`full_text` on PostgreSQL, `keyword` fallback on SQLite/tests,
-  `no_match` when empty/without hits). It never claims hybrid retrieval when embeddings are
-  absent.
-- Deleting a collection removes membership rows only; documents, chunks and embeddings stay.
+## 2. Features implemented
 
-## 3. Files changed
+- **Knowledge collections:** preserved 12.1 create/rename/delete/add/remove/scoped search;
+  added indexing status badges, retry/reindex action, retrieval mode selector, fallback
+  metadata, and document/page deep links in Knowledge Library.
+- **Project–collection intelligence:** attach multiple collections (duplicate-safe),
+  detach without deleting data, list attached collections with document counts, project
+  knowledge overview (collections, documents, indexed, awaiting, failed, retrieval
+  availability), and collection options in Project Detail.
+- **Project-aware chat:** explicit scope selector (`Project knowledge`, `Global chat`,
+  collection options), attached-collection indicator, backend-enforced scope and owner
+  checks, stale document selection cleared on scope change, persisted `document_source`
+  attachments restored on conversation reload.
+- **Retrieval abstraction:** lexical PostgreSQL full-text (or keyword on SQLite tests),
+  semantic when a configured embedding provider exists, hybrid RRF when both are
+  available, truthfully reported fallback (`fallback_reason`), request controls
+  (`top_k`, `min_score`, dedupe, scope), and safe observability metadata.
+- **Source-grounded answers:** numbered `[S1]…` context block with prompt-injection guard,
+  source metadata carried through SSE and stored in message attachments, citations panel
+  with filename, page, chunk, method, score, snippet, collection and link to the document
+  page, plus a warning for unknown `[S#]` markers.
+- **Ingestion lifecycle:** document indexing status/error/timestamp persisted and exposed;
+  status badges explain why a document is unavailable; reindex retries embeddings only
+  and fails closed when no embedding model is configured.
+- **Retrieval evaluation:** deterministic synthetic corpus and CLI metrics/regression
+  checks for ranking, owner/collection/project isolation, duplicate suppression and
+  grounded citations without external paid calls.
+- **Security:** RLS and unique constraints in migration 006, owner verification on
+  attachments/pages/reindex/conversations, prompt injection wrapper, citation marker
+  validation, no secret exposed to browser bundles.
 
-Phase 12 frontend:
+## 3. Files added and modified
 
-- `frontend/lib/phase11.ts` — added `DocumentCollection` interface.
-- `frontend/lib/phase11-api.ts` — added `collections`, `createCollection`,
-  `renameCollection`, `deleteCollection`, `addCollectionDocuments`,
-  `removeCollectionDocuments`, `searchCollection` (encoded IDs, Bearer token, JSON body).
-- `frontend/components/library/LibraryWorkspace.tsx` — Collections panel: create (name
-  normalised, max 120), inline rename, delete with confirmation, add selected documents,
-  remove one document from a collection, scoped search with loading/error/empty states and
-  result cards (filename, page, chunk, score, retrieval method).
-- `frontend/app/phase11.css` — `.ws-collection-list`, `.ws-collection`, `.ws-tag` styles.
+**Added backend**
 
-Layout fix (Phase 11 defect found in review):
+- `backend/migrations/006_phase12_knowledge_intelligence.sql`
+- `backend/app/services/knowledge.py`
+- `backend/app/services/retrieval.py`
+- `backend/app/services/retrieval_evaluation.py`
+- `backend/tests/test_phase12_project_knowledge.py`
+- `backend/tests/test_phase12_retrieval.py`
+- `backend/tests/test_phase12_evaluation.py`
+- `backend/tests/test_phase12_identity_regression.py`
 
-- `frontend/app/phase11.css` — `.ws-grid.sidebar` → `.ws-grid.split` (desktop and ≤980 px
-  rules). The global chat `.sidebar` rule (264 px fixed width, border, background,
-  backdrop-filter, `position: fixed` off-canvas at ≤860 px) was leaking into workspace
-  grids.
-- `frontend/components/workspace/HomeDashboard.tsx`, `AccountPanel.tsx`,
-  `projects/ProjectDetailView.tsx`, `library/LibraryWorkspace.tsx`, `memory/MemoryWorkspace.tsx`,
-  `prompts/PromptStudio.tsx`, `workflows/WorkflowStudio.tsx`, `forge/ForgeWorkspace.tsx`
-  — `className="ws-grid sidebar"` → `className="ws-grid split"` (11 usages).
-- Verified with a real authenticated browser: `.ws-grid.split` was 264 px wide before
-  (grid columns 95 px / 152 px) and 1124 px after (columns 428 px / 680 px). New screenshots
-  show normal cards. Other Phase 11 views that use the split layout share the fix.
+**Modified backend**
 
-Tests:
+- `app/database/models.py`, `schemas/chat.py`, `schemas/documents.py`, `schemas/phase11.py`
+- `app/api/routes/chat.py`, `documents.py`, `projects.py`, `conversations.py`
+- `app/services/project_context.py`, `workspace.py`, `document_index.py`
+- `tests/test_conversations.py` (added persisted-detail regression and test storage stub)
+- `tests/conftest.py` (added `app.services.account` to `GET_SETTINGS_MODULES` for PG test isolation)
 
-- `backend/tests/test_phase12_collections.py` — route integration test.
-- `frontend/tests/phase12-collections.test.tsx` — UI/component tests (3).
-- `frontend/tests/phase12-collections-api.test.ts` — API client contract tests (3).
+**Modified frontend**
 
-Docs:
+- `lib/types.ts`, `lib/phase11.ts`, `lib/phase11-api.ts`, `lib/api.ts`, `hooks/useChat.ts`
+- `components/library/LibraryWorkspace.tsx`
+- `components/projects/ProjectDetailView.tsx`
+- `components/chat/ChatWorkspace.tsx`, `components/chat/ChatMessage.tsx`
+- `app/phase11.css`
+
+**Added frontend tests**
+
+- `frontend/tests/phase12-project-knowledge.test.tsx`
+- `frontend/tests/phase12-chat-context.test.tsx`
+- `frontend/tests/phase12-knowledge-api.test.ts`
+
+**Docs/screenshots**
 
 - `docs/PHASE12_ROADMAP.md`, `docs/PHASE12_IMPLEMENTATION_REPORT.md`,
-  `docs/PHASE12_TEST_REPORT.md`, `docs/PHASE11_FINAL_STATUS.md`.
-- `README.md`, `docs/ARCHITECTURE.md`, `docs/screenshots/README.md` updated for collections
-  and screenshots.
+  `docs/PHASE12_TEST_REPORT.md`, `docs/ARCHITECTURE.md`, `README.md`,
+  `docs/screenshots/README.md`
+- 12 new screenshots in `docs/screenshots/phase12/` (plus existing 12.1 collection captures).
 
-## 4. Database migrations added
+## 4. Database migrations
 
-**None.** Collections reuse `document_collections` and `collection_documents` from
-`backend/migrations/002_create_collections.sql` (already applied to QA in the approved
-Phase 11 run, never re-run here). Rollback guidance for this slice: revert the frontend
-code; no schema or data rollback is needed because no table or row is added by Phase 12
-code changes.
+`006_phase12_knowledge_intelligence.sql` was created and applied **only** to the QA
+Supabase project (`rencjjddyidjotnrwole`, verified from the database username and
+`supabase_url` before applying). Applied statements: 11. Verified after apply:
+`project_collections` exists, `documents` has `indexed_at`, `indexing_error`,
+`indexing_status`, RLS is enabled and one policy exists. No Phase 11 migration was rerun;
+production was not modified.
 
-## 5. API endpoints implemented (frontend client for existing backend routes)
+## 5. API endpoints
 
-| Client method | HTTP | Path |
+Added/changed (all authenticated via `user_required` unless noted):
+
+| Method | Path | Purpose |
 | --- | --- | --- |
-| `collections` | GET | `/api/v1/collections` |
-| `createCollection` | POST | `/api/v1/collections` |
-| `renameCollection` | PATCH | `/api/v1/collections/{id}` |
-| `deleteCollection` | DELETE | `/api/v1/collections/{id}` |
-| `addCollectionDocuments` | POST | `/api/v1/collections/{id}/documents` |
-| `removeCollectionDocuments` | DELETE | `/api/v1/collections/{id}/documents` |
-| `searchCollection` | POST | `/api/v1/collections/{id}/search` |
+| GET | `/api/v1/projects/{id}/knowledge` | Project knowledge overview and retrieval availability |
+| POST | `/api/v1/projects/{id}/collections` | Attach owned collections (`{collection_ids}`) |
+| DELETE | `/api/v1/projects/{id}/collections/{collection_id}` | Detach collection without deleting it |
+| POST | `/api/v1/documents` search `/api/v1/documents/search` | Unified retrieval with `mode`, `top_k`, `min_score`, `retrieval_metadata` |
+| POST | `/api/v1/collections/{id}/search` | Scoped retrieval with mode and metadata |
+| GET | `/api/v1/documents/{id}/pages` | Owner-only page/chunk source viewer |
+| POST | `/api/v1/documents/{id}/reindex` | Idempotent embedding retry (503 without embedding model) |
+| POST | `/api/v1/chat` | Accepts `context_scope` and `collection_id`; emits enriched `sources` and `meta` events |
+| GET | `/api/v1/conversations/{id}` | Returns persisted messages and source attachments |
 
-## 6. Frontend features implemented
+Project detail (`GET /api/v1/projects/{id}`) now includes `collections`. Existing
+collection CRUD routes remain unchanged.
 
-- Collections panel in Knowledge Library with count badge, create form, per-collection
-  actions (Add selected, Rename, Search collection, Delete), member chips with remove
-  buttons, empty states and inline messages.
-- Scoped collection search panel with a query field, loading button and result list
-  showing filename, page, content, chunk and score plus `searched_documents` and actual
-  retrieval method.
-- Existing document upload, whole-library search, document list and delete are unchanged.
+## 6. Frontend components
 
-## 7. QA verification (live QA project, synthetic data)
+- **ProjectDetailView:** Project knowledge card with collection count, document/indexed
+  counts, retrieval status, attached collection rows (Open `/library?collection=id`,
+  Remove), multi-select attach form, success/error states.
+- **ChatWorkspace:** scope `<select>` (project/global/collection), attached collection
+  indicator, local-model limitation hint, resets document selection on scope change, maps
+  persisted `document_source` attachments into sources.
+- **ChatMessage:** numbered source panel (`S1`…), document/page links
+  (`/library?doc=…&page=…`), chunk/method/score/collection metadata, retrieval metadata
+  summary, unknown citation marker warning, grounding distinction note.
+- **LibraryWorkspace:** indexing status badges and retry, retrieval mode selector,
+  collection search metadata/fallback label, clickable filenames, source viewer with pages
+  and highlighted page, `?collection=` and `?doc=&page=` deep links.
 
-- Created a temporary collection with the disposable QA account, added an owned document,
-  captured Knowledge Library screenshots, then deleted the collection (204).
-- Live API probe (created and then deleted): document ingest 201 with 1 page/1 chunk,
-  persistence confirmed, document search 200 with 1 hit (`full_text`), collection add 200,
-  collection search 200 with 1 hit, collection delete 204, document kept, probe document
-  deleted 204. No synthetic records were left behind.
-- Workflow endpoint contract probe: create 201, start run 202 (`queued`), fetch 200
-  (`running`), cleanup delete 204. No live paid provider output was produced or claimed.
+## 7. Retrieval methods
 
-## 8. Known limitations
+- **Lexical:** `search_chunks()` on PostgreSQL `to_tsvector` / `plainto_tsquery` labelled
+  `full_text`; SQLite/test fallback labelled `keyword`.
+- **Semantic:** existing JSONB embedding cosine path, only when embedding service is
+  configured and dimensions are pinned.
+- **Hybrid:** lexical + semantic candidates fused with Reciprocal Rank Fusion (RRF),
+  duplicates removed, labelled `hybrid`.
+- **Fallback:** no embedding model → lexical with `retrieval_metadata.fallback_reason =
+  "embedding_not_configured"`; no retrieval-capable docs → `unavailable` / `no_match`;
+  semantic failure falls back to lexical and records the reason. Semantic is never claimed
+  without embeddings.
 
-- Semantic/hybrid collection search is supported by the backend but needs an embedding
-  model configuration; local QA has none, so only lexical retrieval was exercised.
-- Projects still attach individual documents; attaching a whole collection is a future
-  milestone.
-- The workflow run check is an API contract check, not a live provider integration test.
-- Phase 12 changes are uncommitted on `phase-12-development`. No CI run exists for them
-  because commit/push are not authorized. The Phase 11 CI evidence applies only to `82a1c74`.
+## 8. Citation format
 
-## 9. Next milestone
+The prompt context numbers retrieved chunks as `[S1]`, `[S2]` with filename and page and
+instructs the model to cite only shown markers. API/chat source objects contain
+`document_id`, `filename`, `page`, `chunk_index`, `retrieval`, `score`, `snippet`,
+`collection`, optionally `url`; persisted as `document_source` attachments. The UI
+renders `S1 …` entries with links to the owner-only page viewer and flags unknown
+`[S#]` markers. Uncited sentences are labelled as model explanation or general knowledge.
 
-Phase 12.2 candidates (in order): attach collections to projects and use collection scope
-in chat retrieval; add collection-scoped semantic/hybrid verification when embedding
-configuration exists; add collection ordering/bulk actions. Confirm priorities with the
-owner before starting.
+## 9. Ingestion lifecycle
+
+`upload → validate/storage check → extract → page segmentation → chunk generation →
+lexical indexing → optional embeddings → indexed document`. States stored in
+`documents.indexing_status`: `uploaded`, `processing`, `indexed`, `partially_indexed`,
+`failed`; `indexing_error` and `indexed_at` are persisted. Existing duplicate-hash
+protection (returns cached document with `duplicate: true`), bounded extraction/chunking
+and safe cleanup remain. `GET /documents` exposes status; overview counts indexed
+(status indexed/partially indexed with chunks), awaiting and failed. `POST
+/documents/{id}/reindex` retries missing/changed embeddings idempotently and fails closed
+with 503 `embedding_not_configured` when no embedding model is configured.
+
+## 10. Evaluation metrics
+
+Deterministic synthetic corpus: 6 documents, 5 queries, lexical `keyword` path on an
+in-memory SQLite database (same service path as tests), `k=3`.
+Latest measured output: **Precision@3 = 0.90, Recall@3 = 1.00, MRR = 1.00, nDCG@3 = 1.00**;
+checks: `collection_isolation`, `project_scope_includes_attached_collection`,
+`owner_isolation`, `duplicate_suppression`, `citation_grounded` all **true**; per-query
+latency 2–7 ms. Method and limitations are printed by the CLI: small synthetic corpus,
+lexical-only without embeddings; scores measure regression behaviour, not production
+retrieval quality. Command: `python -m app.services.retrieval_evaluation` (run from
+`backend` with the virtualenv).
+
+## 11. Security and RLS
+
+- Authentication uses the existing Supabase dependency; no request-body user ID is trusted.
+- Project ownership, collection ownership, document ownership and conversation ownership
+  are verified on every new/changed route; foreign IDs return 404.
+- `project_collections` has foreign keys, unique `(project_id, collection_id)`, indexes,
+  RLS enabled and an owner policy also requiring matching project/collection owners.
+- Document text enters prompts inside an explicit untrusted-data wrapper; instructions in
+  documents cannot override scope or security rules.
+- Citations use only retrieved sources; UI flags unknown markers; source viewer is
+  owner-only.
+- No access tokens or secret keys are logged or included in frontend bundles; QA scripts
+  read credentials from the git-ignored QA credentials file and print no secrets.
+
+## 12. Test totals
+
+- Backend full suite: **721 passed, 31 skipped** (`pytest -o addopts="" -q`, SQLite/host
+  tests; PostgreSQL-only suites skipped because no disposable `TEST_DATABASE_URL`).
+- PostgreSQL integration suites: **26 passed** on disposable local PG 16.16
+  (`test_postgres_phase12.py` 2, `test_postgres_jsonb.py` 6, `test_postgres_audio.py` 6,
+  `test_postgres_phase11.py` 4, `test_postgres_web_search_accounting.py` 10).
+- Targeted Phase 12 + conversations: **37 passed** (32 Phase 12 tests plus 5 conversation tests).
+- Frontend lint: **0 errors**, 8 pre-existing warnings.
+- Frontend typecheck: **PASS**.
+- Frontend tests: **21 files, 204 tests passed**.
+- Frontend production build: **PASS**.
+- Details and exact commands: `docs/PHASE12_TEST_REPORT.md`.
+
+## 13. CI results
+
+**NOT TESTED for Phase 12** — changes are local and uncommitted; commit/push are not
+authorized, so no remote CI run exists. The Phase 11 baseline CI on `82a1c74` passed
+8/8 jobs; local checks above are the evidence for this working tree.
+
+## 14. Screenshots
+
+Captured with a local production build against the local backend on the QA database, with
+synthetic QA project/collection/document, at 1440×900, 768×1024 and 390×844:
+`project-knowledge-*`, `library-search-*`, `source-viewer-*`,
+`project-chat-citations-*` in `docs/screenshots/phase12/`; existing 12.1
+`library-collections-*` retained. No tokens, passwords or private data are visible. The
+displayed citation conversation was seeded in QA to verify persisted source rendering and
+conversation detail; no live paid provider chat call was made.
+
+## 15. Performance observations
+
+- Evaluation synthetic queries took 2–7 ms (SQLite, 6 documents).
+- Live QA collection lexical search (`full_text`, 2 documents) returned 1 hit with
+  `retrieval_metadata` and reported `duration_ms: 2373` on the first cold pooler request;
+  no benchmark or production claim is made from a single cold measurement.
+- Project knowledge uses bounded queries (200-document cap) and batched counts; chat
+  retrieval applies `top_k`/dedupe and bounded context construction. Not profiled under
+  load.
+
+## 16. Known limitations
+
+- Semantic/hybrid live verification **NOT TESTED**: no embedding provider/model is
+  configured in local QA; semantic/hybrid paths are covered with deterministic fake
+  embedding services in tests, and live lexical fallback is verified.
+- PostgreSQL integration suites (RLS, migrations 003–005) **TESTED** with disposable local PG 16.16 at
+  127.0.0.1:55433; all 26 tests across 5 suites pass: `test_postgres_phase12.py` 2,
+  `test_postgres_jsonb.py` 6, `test_postgres_audio.py` 6, `test_postgres_phase11.py` 4,
+  `test_postgres_web_search_accounting.py` 10. Migration 006 audit verified FK ON DELETE CASCADE,
+  unique `(project_id, collection_id)`, indexes `ix_project_collections_user_project`,
+  `ix_project_collections_collection`, RLS enabled and `project_collections_owner_all` policy
+  with `auth.uid()` USING and WITH CHECK. Two-user attach/detach/unauthorized and
+  cross-owner denial verified.
+- Existing SMTP `.test` email blocker from Phase 11 remains; unrelated to Phase 12.
+- Semantic quality metrics and large-corpus performance are not measured; evaluation
+  scores are synthetic regression metrics only.
+- Live paid-provider chat was not invoked; the citation panel screenshot uses seeded QA
+  conversation data persisted through the same `document_source` attachment contract.
+- Phase 12 changes remain uncommitted; remote CI and deployment are pending authorization.
+
+## 17. Rollback guidance
+
+1. Revert the frontend and backend source/doc/test changes for Phase 12 locally (do not
+   reset the branch or discard preserved Phase 11/12.1 work).
+2. Database rollback for QA only: execute the `-- +goose Down` section of migration 006
+   (drops `documents` indexing columns/constraint and `project_collections`). This leaves
+   Phase 11 tables and documents intact. Back up any needed `project_collections` rows
+   first.
+3. Do not rerun Phase 11 migrations; do not run destructive image migration.
+4. Delete QA synthetic project, collection, uploaded demo document and seeded conversation
+   if cleanup is wanted; the existing QA test project/document were preserved. These
+   synthetic QA fixtures currently remain in QA for screenshot reproducibility.
+
+## 18. Git status and HEAD
+
+- Branch: `phase-12-development`
+- HEAD: `5ee0b7e5a75edbc348ded5553850a3549223e7cd` (`Add collection search and fix workspace layouts`)
+- Baseline Phase 11 SHA preserved: `82a1c749382187e014ce631549a5cfbbd1124200`
+- No commit, push, merge or deploy was performed.
+
+Modified/untracked working tree files:
+
+```text
+M  backend/app/api/routes/chat.py
+M  backend/app/api/routes/conversations.py
+M  backend/app/api/routes/documents.py
+M  backend/app/api/routes/projects.py
+M  backend/app/database/models.py
+M  backend/app/schemas/chat.py
+M  backend/app/schemas/documents.py
+M  backend/app/schemas/phase11.py
+M  backend/app/services/document_index.py
+M  backend/app/services/project_context.py
+M  backend/app/services/workspace.py
+M  backend/tests/test_conversations.py
+M  frontend/app/phase11.css
+M  frontend/components/chat/ChatMessage.tsx
+M  frontend/components/chat/ChatWorkspace.tsx
+M  frontend/components/library/LibraryWorkspace.tsx
+M  frontend/components/projects/ProjectDetailView.tsx
+M  frontend/hooks/useChat.ts
+M  frontend/lib/api.ts
+M  frontend/lib/phase11-api.ts
+M  frontend/lib/phase11.ts
+M  frontend/lib/types.ts
+?? backend/app/services/knowledge.py
+?? backend/app/services/retrieval.py
+?? backend/app/services/retrieval_evaluation.py
+?? backend/migrations/006_phase12_knowledge_intelligence.sql
+?? backend/tests/test_phase12_evaluation.py
+?? backend/tests/test_phase12_identity_regression.py
+?? backend/tests/test_phase12_project_knowledge.py
+?? backend/tests/test_phase12_retrieval.py
+?? backend/tests/test_postgres_phase12.py
+?? frontend/tests/phase12-chat-context.test.tsx
+?? frontend/tests/phase12-knowledge-api.test.ts
+?? frontend/tests/phase12-project-knowledge.test.tsx
+?? docs/screenshots/phase12/<12 new Phase 12 screenshots>
+```
+
+Pre-existing untracked QA/Playwright helper files at the repository root were left as found
+and are not part of this change.
+
+## 19. Recommended next product milestone
+
+Phase 13: **Knowledge Operations and Collaboration Readiness** — add an embedding provider
+configuration/health panel with real semantic/hybrid QA verification, a disposable
+PostgreSQL CI database for migration 006/RLS integration tests, citation export and
+conversation analytics, and knowledge freshness/versioning for re-ingested documents.
+Requires explicit owner authorization before any commit, push, deploy or paid provider
+use.

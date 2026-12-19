@@ -214,16 +214,16 @@ To add a custom or self-hosted model later: implement `ChatProvider`, add it to 
 `POST /api/v1/chat/stream` returns `text/event-stream`:
 
 ```text
-event: meta     data: {request_id, model, provider, vision, context, retrieval}
+event: meta     data: {request_id, model, provider, vision, context, retrieval, retrieval_scope, retrieval_metadata}
 event: warning  data: {message}          (context, persistence or fallback notice)
-event: sources  data: {sources: [{document_id, filename, page}], retrieval}
+event: sources  data: {sources: [{document_id, filename, page, chunk_index, retrieval, score, snippet, collection}], retrieval, retrieval_metadata, retrieval_scope}
 event: provider data: {provider, model}  (only when a labelled fallback is used)
 event: delta    data: {text}
 event: done     data: {text, conversation_id, model, stopped?}
 event: error    data: {code, message}
 ```
 
-Request body: `messages[]` (role, content, images as base64+mime), optional `model`, `conversation_id`, `system`, `request_id`, `document_ids`, `allow_fallback`.
+Request body: `messages[]` (role, content, images as base64+mime), optional `model`, `conversation_id`, `system`, `request_id`, `document_ids`, `allow_fallback`, `project_id`, `context_scope` (`auto`|`project`|`collection`|`global`) and `collection_id`. The backend verifies ownership and enforces scope before retrieval.
 
 The backend builds a token-aware context plan before calling the provider. It keeps the newest turns, clips an oversized final message, and sends a notice when older turns are omitted; it never sends unlimited history.
 
@@ -237,19 +237,16 @@ Stop: `POST /api/v1/chat/stop` with `{request_id}` sets the cancellation event. 
 
 ### Document retrieval
 
-`POST /api/v1/documents/ingest` extracts pages, splits them into overlapping chunks without crossing page boundaries, and stores `documents` + `document_chunks` with the owner. Search uses PostgreSQL `to_tsvector` / `plainto_tsquery` with a GIN index, scoped to the user and optional document IDs. The chat request retrieves chunks for the latest question, wraps them as untrusted reference material, and emits a `sources` event with filename and page. If full-text search finds nothing, the opening chunks are labelled `document_start`; if no owned content exists, the answer says so instead of inventing retrieval.
+`POST /api/v1/documents/ingest` extracts pages, splits them into overlapping chunks without crossing page boundaries, and stores `documents` + `document_chunks` with the owner. Search uses PostgreSQL `to_tsvector` / `plainto_tsquery` with a GIN index, scoped to the user and optional document IDs. The chat request retrieves chunks for the latest question, wraps them as untrusted reference material, and emits a `sources` event with filename, page, chunk, method, score, snippet and collection. Retrieved chunks are numbered `[S1]`, `[S2]` and the prompt allows only those markers; unknown markers are flagged in the UI. If full-text search finds nothing, the opening chunks are labelled `document_start`; if no owned content exists, the answer says so instead of inventing retrieval.
 
-### Knowledge collections (Phase 12)
+### Knowledge intelligence (Phase 12)
 
-`document_collections` and `collection_documents` (migration 002) store named groups of a
-user's own documents as references only, with owner-scoped RLS. Routes in
-`app/api/routes/documents.py` expose `/api/v1/collections` CRUD, document add/remove and
-`/api/v1/collections/{id}/search`; all require a verified user token and return 404 for
-foreign collections or documents. Scoped search returns only chunks from documents in the
-collection and reports the actual retrieval method. The Knowledge Library UI
-(`frontend/components/library/LibraryWorkspace.tsx`) manages collections and scoped search.
-Workspace two-column layouts use the `.ws-grid.split` modifier, not the global chat
-`.sidebar` class.
+- **Collections:** `document_collections` and `collection_documents` (migration 002) store named groups of a user's own documents as references only, with owner-scoped RLS. Routes in `app/api/routes/documents.py` expose `/api/v1/collections` CRUD, document add/remove and `/api/v1/collections/{id}/search`; all require a verified user token and return 404 for foreign collections or documents. Deleting a collection or removing a document keeps the document. The Knowledge Library UI (`frontend/components/library/LibraryWorkspace.tsx`) manages collections, indexing status badges, retrieval mode and scoped search.
+- **Project–collection links:** migration `006_phase12_knowledge_intelligence.sql` adds `project_collections (id, user_id, project_id, collection_id, created_at)` with foreign keys, unique `(project_id, collection_id)`, indexes and RLS owner policy requiring both project and collection to belong to the user. It also adds `documents.indexing_status` (CHECK `uploaded`, `processing`, `indexed`, `partially_indexed`, `failed`), `indexing_error` and `indexed_at`. `GET /api/v1/projects/{id}/knowledge` summarizes attached collections/documents/indexing/retrieval availability; `POST/DELETE /api/v1/projects/{id}/collections` attaches or detaches collections without deleting data.
+- **Scoped retrieval:** `app/services/retrieval.py` wraps lexical (`full_text` on PostgreSQL, `keyword` fallback on SQLite), semantic (configured embeddings only) and hybrid RRF; all filter by owner and optional document/collection scope, apply top-k/min-score/dedupe and report `retrieval_metadata` (`method`, `requested_mode`, `documents_searched`, `candidate_chunks`, `selected_chunks`, `fallback_reason`, `scope`, `project_id`, `collection_id`, `collection_name`, `embedding_model`, `duration_ms`). Missing embeddings return lexical with `fallback_reason: embedding_not_configured`; semantic is never claimed without embeddings.
+- **Chat context:** `app/services/project_context.py` resolves `project`, `collection`, `global` and backward-compatible `auto` scopes from the authenticated user, verifies project/collection ownership and reads only authorized documents. Chat source metadata persists as `document_source` message attachments and is restored with conversations; `GET /api/v1/documents/{id}/pages` serves owner-only page text for the source viewer; `POST /api/v1/documents/{id}/reindex` retries missing embeddings idempotently.
+- **Evaluation:** `app/services/retrieval_evaluation.py` builds a deterministic synthetic corpus and reports Precision@k, Recall@k, MRR, nDCG@k, owner/collection/project isolation, duplicate suppression and citation grounding. CLI: `python -m app.services.retrieval_evaluation`.
+- Workspace two-column layouts use the `.ws-grid.split` modifier, not the global chat `.sidebar` class.
 
 ### Durable limits
 
@@ -299,7 +296,7 @@ Routes live in `app/api/routes/audio.py`: `GET /models`, `GET /voices`, `POST/GE
 
 `supabase/migrations/0001_init.sql` is the single source of truth for the hosted database. It creates profiles, conversations, messages, generated images, preferences, usage records, indexes, triggers and RLS policies, plus the private `generated-images` storage bucket.
 
-Additive feature migrations live in `backend/migrations/` and are applied after the base schema: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql` and `003_create_audio_transcriptions.sql`. The audio migration adds `audio_transcriptions` with owner-scoped RLS; it never stores audio bytes and no audio bucket is created.
+Additive feature migrations live in `backend/migrations/` and are applied after the base schema: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`, `004_phase11_workspace.sql`, `005_web_search_accounting.sql` and `006_phase12_knowledge_intelligence.sql`. The audio migration adds `audio_transcriptions` with owner-scoped RLS; it never stores audio bytes and no audio bucket is created. Migration 006 adds `project_collections` with RLS plus document indexing status columns; it is additive and never reruns or removes Phase 11 objects.
 
 SQLAlchemy models in `backend/app/database/models.py` mirror that schema. Alembic is intentionally not used as a second migration path: two competing histories on a Supabase project is a common source of drift. If you move to a self-managed Postgres, you can generate an Alembic baseline from these models.
 

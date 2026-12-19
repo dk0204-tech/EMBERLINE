@@ -16,6 +16,8 @@ class ChatRequest(BaseModel):
     request_id: str | None = Field(default=None, max_length=80)
     document_ids: list[str] = Field(default_factory=list, max_length=20)
     project_id: str | None = Field(default=None, max_length=64)
+    context_scope: Literal["auto", "project", "collection", "global"] = "auto"
+    collection_id: str | None = Field(default=None, max_length=64)
     use_memory: bool = True
     allow_fallback: bool = False
     response_mode: Literal["fast", "balanced", "deep"] = "balanced"
@@ -39,7 +41,7 @@ class ChatRequest(BaseModel):
             raise ValueError("The message is empty.")
         return value
 
-    @field_validator("conversation_id", "request_id", "project_id")
+    @field_validator("conversation_id", "request_id", "project_id", "collection_id")
     @classmethod
     def no_control_chars(cls, value: str | None) -> str | None:
         if value is not None and any(ord(c) < 32 for c in value):
@@ -64,6 +66,14 @@ class ChatRequest(BaseModel):
         except ValueError as exc:
             raise ValueError("Web search dates must use YYYY-MM-DD.") from exc
         return value
+
+    @model_validator(mode="after")
+    def valid_context_scope(self) -> "ChatRequest":
+        if self.context_scope == "collection" and not self.collection_id:
+            raise ValueError("Collection scope needs a collection_id.")
+        if self.collection_id and self.context_scope not in {"auto", "collection"}:
+            raise ValueError("collection_id is only valid with collection or auto scope.")
+        return self
 
     @model_validator(mode="after")
     def valid_web_range(self) -> "ChatRequest":

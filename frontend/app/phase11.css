@@ -1201,6 +1201,101 @@
 .ws-tag button:hover:not(:disabled) {
   color: var(--ink);
 }
+
+/* Phase 12: chat context controls and source provenance */
+.chat-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.6rem;
+  color: var(--faint);
+}
+.chat-scope select {
+  max-width: 170px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline-soft);
+  background: rgba(246, 236, 226, 0.04);
+  color: var(--ink);
+  font-size: 0.64rem;
+  padding: 0.18rem 0.45rem;
+}
+.chat-scope select:focus {
+  outline: none;
+  border-color: rgba(241, 185, 138, 0.55);
+}
+.msg-sources {
+  margin-top: 0.7rem;
+  border: 1px solid var(--hairline-soft);
+  border-radius: 10px;
+  padding: 0.65rem 0.75rem;
+  background: rgba(246, 236, 226, 0.02);
+}
+.msg-sources-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.62rem;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 0.45rem;
+}
+.msg-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.msg-source {
+  border-top: 1px solid var(--hairline-soft);
+  padding-top: 0.4rem;
+  min-width: 0;
+}
+.msg-source:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.msg-source-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.68rem;
+}
+.msg-source-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.55rem;
+  padding: 0.05rem 0.3rem;
+  border-radius: 5px;
+  border: 1px solid rgba(224, 74, 50, 0.35);
+  color: #ffb09c;
+  font-size: 0.6rem;
+}
+.msg-source-snippet {
+  margin-top: 0.25rem;
+  font-size: 0.68rem;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.msg-source-note {
+  margin-top: 0.45rem;
+  font-size: 0.6rem;
+  color: var(--faint);
+  line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  .ws-grid.three { grid-template-columns: 1fr; }
+  .chat-scope > span { display: none; }
+  .chat-scope select { max-width: 150px; }
+  .msg-sources-head { flex-direction: column; }
+  .chat-body { padding-bottom: 20rem; }
+}
 .ws-list-row {
   display: flex;
   align-items: flex-start;

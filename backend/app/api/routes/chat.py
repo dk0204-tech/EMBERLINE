@@ -20,6 +20,7 @@ from app.core.rate_limit import enforce_rate
 from app.database.models import UsageRecord
 from app.database.session import persistence_available, session_scope
 from app.providers.base import ChatTurn
+from app.providers.embeddings import EmbeddingService
 from app.providers.router import ModelRouter
 from app.runtime.adapters import prepare_chat
 from app.runtime.capabilities import MAX_IMAGES_PER_REQUEST
@@ -49,6 +50,7 @@ from app.services.chat import (
 from app.services.context import build_context, estimate_tokens, estimate_turn
 from app.services.conversations import save_turn
 from app.services.document_index import build_document_context, search_chunks
+from app.services.retrieval import retrieve
 from app.services.generation_profiles import (
     GenerationProfile,
     resolve_generation_profile,
@@ -96,6 +98,7 @@ async def _document_context(
     base_system: str,
     custom_instructions: str,
     cancel: asyncio.Event,
+    project_id: str | None = None,
 ) -> tuple[str, list[dict[str, object]], str, dict[str, object]]:
     if not user or not payload.document_ids or not persistence_available():
         return "", [], "none", {"method": "none", "complete": False}
@@ -158,27 +161,51 @@ async def _document_context(
                 }
                 return full_context, all_sources(hits), "full_document", coverage
 
-            hits, method = await search_chunks(
+            settings = get_settings()
+            service = EmbeddingService(settings)
+            hybrid_ready = bool(
+                service.configured and settings.embedding_model_id and settings.embedding_dimensions is not None
+            )
+            scoped_mode = "hybrid" if hybrid_ready else "lexical"
+            outcome = await retrieve(
                 session,
                 user.id,
                 question,
-                payload.document_ids,
-                limit=get_settings().retrieval_chunks,
+                settings=settings,
+                project_id=project_id if payload.context_scope in {"auto", "project"} else None,
+                collection_id=payload.collection_id,
+                document_ids=payload.document_ids,
+                mode=scoped_mode,
+                limit=settings.retrieval_chunks,
+                service=service,
             )
+            hits = outcome.hits
+            method = outcome.method
+            metadata = outcome.public_metadata()
             if not hits:
                 return (
                     "",
                     [],
                     "no_match",
-                    {"method": "no_match", "complete": False, "retrieved_passages": 0},
+                    {
+                        "method": "no_match",
+                        "complete": False,
+                        "retrieved_passages": 0,
+                        "retrieval_metadata": metadata,
+                    },
                 )
             context = build_document_context(hits, method)
+            collection_name = metadata.get("collection_name")
             sources = [
                 {
                     "document_id": hit.document_id,
                     "filename": hit.filename,
                     "page": hit.page,
+                    "chunk_index": hit.chunk_index,
                     "score": round(hit.score, 3),
+                    "retrieval": method,
+                    "snippet": hit.content[:280],
+                    "collection": collection_name if payload.context_scope == "collection" else None,
                 }
                 for hit in hits
             ]
@@ -187,6 +214,7 @@ async def _document_context(
                 "complete": False,
                 "retrieved_passages": len(hits),
                 "notice": None,
+                "retrieval_metadata": metadata,
             }
             return context, sources, method, coverage
     except (AppError, ProviderError):
@@ -266,6 +294,9 @@ async def chat_stream(
     project_instructions = ""
     memory_instructions = ""
     resolved_project_id: str | None = None
+    scope_notice: str | None = None
+    retrieval_scope = "global"
+    scoped_collection_ids: list[str] = []
     if user and persistence_available():
         async with session_scope() as context_session:
             chat_context = await resolve_chat_context(
@@ -275,8 +306,13 @@ async def chat_stream(
                 project_id=payload.project_id,
                 requested_document_ids=list(payload.document_ids),
                 use_memory=payload.use_memory,
+                context_scope=payload.context_scope,
+                collection_id=payload.collection_id,
             )
         resolved_project_id = chat_context.project_id
+        scope_notice = chat_context.scope_notice
+        retrieval_scope = chat_context.retrieval_scope
+        scoped_collection_ids = chat_context.collection_ids
         if chat_context.project_instructions:
             project_instructions = (
                 "Project instructions (apply only to the selected project):\n"
@@ -349,6 +385,7 @@ async def chat_stream(
                 base_system=base_system,
                 custom_instructions=custom_instructions,
                 cancel=cancel,
+                project_id=resolved_project_id,
             )
         if doc_context:
             system = f"{system}\n\n{doc_context}"
@@ -416,6 +453,8 @@ async def chat_stream(
                     "vision": has_images,
                     "context": plan.metadata,
                     "retrieval": retrieval,
+                    "retrieval_scope": retrieval_scope,
+                    "collection_ids": scoped_collection_ids,
                     "document_coverage": coverage,
                     "generation": profile.as_dict(),
                     "response_mode": profile.response_mode,
@@ -693,12 +732,12 @@ async def chat_stream(
                 yield sse("warning", {"message": plan.notice})
             if retrieval in {"full_document", "staged_map_summary"} and coverage.get("notice"):
                 yield sse("warning", {"message": str(coverage["notice"])})
+            if scope_notice:
+                yield sse("warning", {"message": scope_notice})
             if payload.document_ids and retrieval == "no_match":
                 yield sse(
                     "warning",
-                    {
-                        "message": "No relevant passage was found in the attached documents. The answer uses general model knowledge."
-                    },
+                    {"message": "No relevant passage was found in the attached documents. The answer uses general model knowledge."},
                 )
             if payload.document_ids and retrieval == "error":
                 yield sse(
@@ -708,7 +747,15 @@ async def chat_stream(
                     },
                 )
             if sources:
-                yield sse("sources", {"sources": sources, "retrieval": retrieval})
+                yield sse(
+                    "sources",
+                    {
+                        "sources": sources,
+                        "retrieval": retrieval,
+                        "retrieval_metadata": coverage.get("retrieval_metadata", {}),
+                        "retrieval_scope": retrieval_scope,
+                    },
+                )
             if last_user.images and not storage.configured:
                 yield sse(
                     "warning",
@@ -902,6 +949,7 @@ async def chat_stream(
                     storage,
                     project_id=resolved_project_id,
                     web_sources=final_web_sources,
+                    document_sources=sources if sources else None,
                 )
                 if conversation_id is None:
                     yield sse(
@@ -985,6 +1033,7 @@ async def _persist(
     storage: SupabaseStorage,
     project_id: str | None = None,
     web_sources: list[dict[str, object]] | None = None,
+    document_sources: list[dict[str, object]] | None = None,
 ) -> str | None:
     attachments = await _store_attachments(user, last_user, storage)
     if payload.document_ids:
@@ -995,6 +1044,9 @@ async def _persist(
         {"type": "web_source", **item}
         for item in (web_sources or [])
         if item.get("used", True)
+    ] + [
+        {"type": "document_source", **item}
+        for item in (document_sources or [])
     ]
     try:
         async with session_scope() as session:

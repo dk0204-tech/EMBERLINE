@@ -301,4 +301,7 @@ async def project_detail_payload(session: AsyncSession, project: Project) -> dic
         )
     ).scalars().all()
     payload["memory"] = [memory_payload(item) for item in memories]
+    from app.services.knowledge import project_collections_payload
+
+    payload["collections"] = await project_collections_payload(session, project.user_id, project.id)
     return payload

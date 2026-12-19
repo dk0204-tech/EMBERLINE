@@ -101,6 +101,23 @@ export const phase11Api = {
     }),
   deleteProject: (id: string, token: string) =>
     apiRequest<void>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
+  attachProjectCollections: (id: string, token: string, collectionIds: string[]) =>
+    apiRequest<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}/collections`, {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ collection_ids: collectionIds }),
+      token,
+    }),
+  detachProjectCollection: (id: string, collectionId: string, token: string) =>
+    apiRequest<ProjectDetail>(
+      `/api/v1/projects/${encodeURIComponent(id)}/collections/${encodeURIComponent(collectionId)}`,
+      { method: 'DELETE', token },
+    ),
+  projectKnowledge: (id: string, token: string) =>
+    apiRequest<import('./phase11').ProjectKnowledgeOverview>(
+      `/api/v1/projects/${encodeURIComponent(id)}/knowledge`,
+      { token },
+    ),
   attachProjectDocuments: (id: string, token: string, documentIds: string[]) =>
     apiRequest<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}/documents`, {
       method: 'POST',
@@ -444,6 +461,16 @@ export const phase11Api = {
   },
   deleteDocument: (id: string, token: string) =>
     apiRequest<void>(`/api/v1/documents/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
+  reindexDocument: (id: string, token: string) =>
+    apiRequest<{ document_id: string; chunk_count: number; model_id: string; dimensions: number }>(
+      `/api/v1/documents/${encodeURIComponent(id)}/reindex`,
+      { method: 'POST', token },
+    ),
+  documentPages: (id: string, token: string) =>
+    apiRequest<import('./types').DocumentPagesResult>(
+      `/api/v1/documents/${encodeURIComponent(id)}/pages`,
+      { token },
+    ),
 
   // ------------------------------------------------------------ collections
   collections: (token: string) =>
@@ -478,11 +505,17 @@ export const phase11Api = {
       body: JSON.stringify({ document_ids: documentIds }),
       token,
     }),
-  searchCollection: (id: string, token: string, query: string, mode: 'lexical' | 'semantic' | 'hybrid' = 'lexical') =>
+  searchCollection: (
+    id: string,
+    token: string,
+    query: string,
+    mode: 'lexical' | 'semantic' | 'hybrid' = 'lexical',
+    topK?: number,
+  ) =>
     apiRequest<DocumentSearchResult>(`/api/v1/collections/${encodeURIComponent(id)}/search`, {
       method: 'POST',
       headers: jsonHeaders(),
-      body: JSON.stringify({ query, mode }),
+      body: JSON.stringify(topK ? { query, mode, top_k: topK } : { query, mode }),
       token,
     }),
   exportAccount: async (token: string): Promise<Blob> => {

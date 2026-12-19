@@ -29,7 +29,49 @@ export function LibraryWorkspace() {
   const [collectionQuery, setCollectionQuery] = useState('');
   const [collectionSearching, setCollectionSearching] = useState(false);
   const [collectionResult, setCollectionResult] = useState<DocumentSearchResult | null>(null);
+  const [collectionMode, setCollectionMode] = useState<'lexical' | 'semantic' | 'hybrid'>('lexical');
+  const [viewer, setViewer] = useState<{
+    documentId: string;
+    filename: string;
+    page: number;
+    status: string;
+    pages: { page: number; text: string; method: string }[];
+  } | null>(null);
+  const [viewerError, setViewerError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const openDocument = async (documentId: string, filename: string, page = 1) => {
+    if (!token) return;
+    setViewerError(null);
+    try {
+      const data = await phase11Api.documentPages(documentId, token);
+      setViewer({
+        documentId,
+        filename: data.filename || filename,
+        page,
+        status: data.indexing_status,
+        pages: data.pages,
+      });
+    } catch (err) {
+      setViewerError(errorMessage(err));
+    }
+  };
+
+  const reindex = async (doc: DocumentSummary) => {
+    if (!token || collectionBusy) return;
+    setCollectionBusy(doc.id);
+    setError(null);
+    setMessage(null);
+    try {
+      await phase11Api.reindexDocument(doc.id, token);
+      setMessage(`Re-indexed “${doc.filename}”. Missing chunks were embedded without duplicates.`);
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCollectionBusy(null);
+    }
+  };
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -61,6 +103,24 @@ export function LibraryWorkspace() {
     }
     void load();
   }, [load, token, ready]);
+
+  useEffect(() => {
+    if (!token) return;
+    const params = new URLSearchParams(window.location.search);
+    const collectionParam = params.get('collection');
+    if (collectionParam && collections.some((item) => item.id === collectionParam)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- deep link opens a collection once
+      setActiveCollection((current) => current ?? collectionParam);
+    }
+    const docId = params.get('doc');
+    if (docId && documents.some((doc) => doc.id === docId) && viewer?.documentId !== docId) {
+      const target = documents.find((doc) => doc.id === docId);
+      const page = Math.max(1, Number(params.get('page') || '1') || 1);
+      if (target) void openDocument(docId, target.filename, page);
+    }
+    // openDocument is stable in behaviour for this one-shot deep link.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, documents, collections, viewer?.documentId]);
 
   const upload = async (file: File | null) => {
     if (!file || !token || uploading) return;
@@ -215,7 +275,10 @@ export function LibraryWorkspace() {
     setError(null);
     setCollectionResult(null);
     try {
-      const data = await phase11Api.searchCollection(activeCollection, token, collectionQuery.trim());
+      const data =
+        collectionMode === 'lexical'
+          ? await phase11Api.searchCollection(activeCollection, token, collectionQuery.trim())
+          : await phase11Api.searchCollection(activeCollection, token, collectionQuery.trim(), collectionMode);
       setCollectionResult(data);
     } catch (err) {
       setError(errorMessage(err));
@@ -262,6 +325,45 @@ export function LibraryWorkspace() {
 
       {error ? <div className="ws-error" role="alert" style={{ marginBottom: '1rem' }}>{error}</div> : null}
       {message ? <div className="ws-ok" role="status" style={{ marginBottom: '1rem' }}>{message}</div> : null}
+      {viewerError ? <div className="ws-error" role="alert" style={{ marginBottom: '1rem' }}>{viewerError}</div> : null}
+
+      {viewer ? (
+        <section className="ws-card" style={{ marginBottom: '1rem' }} aria-label="Document source viewer">
+          <div className="ws-card-head">
+            <h2>
+              {viewer.filename} · page {viewer.page}
+            </h2>
+            <div className="ws-row">
+              <span className="ws-badge">{viewer.status.replace('_', ' ')}</span>
+              <button type="button" className="ws-btn sm" onClick={() => setViewer(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+          {viewer.pages.length === 0 ? (
+            <p className="ws-muted">No indexed text is available for this document.</p>
+          ) : (
+            <div className="ws-list">
+              {viewer.pages.map((page) => (
+                <div
+                  key={page.page}
+                  id={`page-${viewer.documentId}-${page.page}`}
+                  className="ws-list-row"
+                  style={page.page === viewer.page ? { background: 'rgba(224,74,50,0.06)' } : undefined}
+                >
+                  <div className="grow">
+                    <strong>Page {page.page}</strong>
+                    <p style={{ whiteSpace: 'pre-wrap' }}>{page.text}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="ws-faint" style={{ marginTop: '0.6rem' }}>
+            Source text is shown only to its owner. Citations open this viewer at the cited page.
+          </p>
+        </section>
+      ) : null}
 
       <div className="ws-grid split">
         <section className="ws-card">
@@ -319,6 +421,9 @@ export function LibraryWorkspace() {
                 <strong style={{ fontSize: '0.82rem' }}>Passages</strong>
                 <span className="ws-faint">
                   {result.searched_documents} document(s) · {result.retrieval}
+                  {result.retrieval_metadata?.duration_ms !== undefined
+                    ? ` · ${String(result.retrieval_metadata.duration_ms)} ms`
+                    : ''}
                 </span>
               </div>
               {result.hits.length === 0 ? (
@@ -330,9 +435,18 @@ export function LibraryWorkspace() {
                   {result.hits.map((hit, index) => (
                     <div key={`${hit.document_id}-${hit.chunk_index}-${index}`} className="ws-list-row">
                       <div className="grow">
-                        <strong>{hit.filename} · page {hit.page}</strong>
+                        <button
+                          type="button"
+                          className="ws-link"
+                          style={{ fontWeight: 500, fontSize: '0.8rem' }}
+                          onClick={() => void openDocument(hit.document_id, hit.filename, hit.page)}
+                        >
+                          {hit.filename} · page {hit.page}
+                        </button>
                         <p style={{ color: 'var(--ink)' }}>{hit.content}</p>
-                        <p className="meta">Chunk {hit.chunk_index} · score {hit.score.toFixed(3)}</p>
+                        <p className="meta">
+                          Chunk {hit.chunk_index} · score {hit.score.toFixed(3)} · method {result.retrieval}
+                        </p>
                       </div>
                     </div>
                   ))}
@@ -368,12 +482,45 @@ export function LibraryWorkspace() {
                 <div key={doc.id} className="ws-list-row">
                   <FileText size={15} style={{ color: 'var(--faint)', marginTop: 3 }} />
                   <div className="grow">
-                    <strong>{doc.filename}</strong>
+                    <strong>
+                      <button
+                        type="button"
+                        className="ws-link"
+                        aria-label={`Open ${doc.filename}`}
+                        onClick={() => void openDocument(doc.id, doc.filename)}>
+                        {doc.filename}
+                      </button>
+                    </strong>
                     <p className="meta">
                       {doc.mime} · {doc.page_count} pages · {doc.chunk_count} chunks · {doc.char_count.toLocaleString()} chars ·{' '}
                       {formatDate(doc.created_at)}
                     </p>
+                    <p className="meta">
+                      <span
+                        className={`ws-badge ${doc.indexing_status === 'failed' ? 'hot' : doc.indexing_status === 'partially_indexed' ? 'warn' : doc.indexing_status === 'indexed' ? 'ok' : ''}`}
+                      >
+                        {(doc.indexing_status || 'indexed').replace('_', ' ')}
+                      </span>{' '}
+                      {doc.indexing_status === 'failed'
+                        ? `Not available for retrieval${doc.indexing_error ? `: ${doc.indexing_error}` : '.'}`
+                        : doc.chunk_count === 0
+                          ? 'No chunks indexed — upload may have failed.'
+                          : doc.indexing_status === 'partially_indexed'
+                            ? 'Only part of this document was indexed. Truncated sections are not retrievable.'
+                            : 'Available for retrieval.'}
+                    </p>
                   </div>
+                  {doc.indexing_status === 'failed' || doc.indexing_status === 'partially_indexed' ? (
+                    <button
+                      type="button"
+                      className="ws-btn sm"
+                      disabled={collectionBusy === doc.id}
+                      onClick={() => void reindex(doc)}
+                      title="Retry embedding for missing chunks"
+                    >
+                      Retry
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="ws-btn sm danger"
@@ -556,6 +703,19 @@ export function LibraryWorkspace() {
                             maxLength={1000}
                           />
                         </div>
+                        <div className="ws-field" style={{ flex: '0 0 130px', margin: 0 }}>
+                          <label htmlFor={`collection-mode-${collection.id}`}>Retrieval mode</label>
+                          <select
+                            id={`collection-mode-${collection.id}`}
+                            className="ws-select"
+                            value={collectionMode}
+                            onChange={(event) => setCollectionMode(event.target.value as 'lexical' | 'semantic' | 'hybrid')}
+                          >
+                            <option value="lexical">Lexical</option>
+                            <option value="hybrid">Hybrid</option>
+                            <option value="semantic">Semantic</option>
+                          </select>
+                        </div>
                         <button
                           type="submit"
                           className="ws-btn primary"
@@ -570,6 +730,9 @@ export function LibraryWorkspace() {
                             <strong style={{ fontSize: '0.8rem' }}>Collection passages</strong>
                             <span className="ws-faint">
                               {collectionResult.searched_documents} document(s) · {collectionResult.retrieval}
+                              {collectionResult.retrieval_metadata?.fallback_reason
+                                ? ` · fallback: ${String(collectionResult.retrieval_metadata.fallback_reason)}`
+                                : ''}
                             </span>
                           </div>
                           {collectionResult.hits.length === 0 ? (
@@ -581,9 +744,19 @@ export function LibraryWorkspace() {
                               {collectionResult.hits.map((hit, index) => (
                                 <div key={`${hit.document_id}-${hit.chunk_index}-${index}`} className="ws-list-row">
                                   <div className="grow">
-                                    <strong>{hit.filename} · page {hit.page}</strong>
+                                    <button
+                                      type="button"
+                                      className="ws-link"
+                                      style={{ fontWeight: 500, fontSize: '0.8rem' }}
+                                      onClick={() => void openDocument(hit.document_id, hit.filename, hit.page)}
+                                    >
+                                      {hit.filename} · page {hit.page}
+                                    </button>
                                     <p style={{ color: 'var(--ink)' }}>{hit.content}</p>
-                                    <p className="meta">Chunk {hit.chunk_index} · score {hit.score.toFixed(3)}</p>
+                                    <p className="meta">
+                                      Chunk {hit.chunk_index} · score {hit.score.toFixed(3)} · method{' '}
+                                      {collectionResult.retrieval}
+                                    </p>
                                   </div>
                                 </div>
                               ))}
@@ -600,7 +773,8 @@ export function LibraryWorkspace() {
         )}
         {activeCollection ? (
           <p className="ws-faint" style={{ marginTop: '0.6rem' }}>
-            Collection search uses lexical retrieval and reports its actual method. Search “{activeCollectionName}” above.
+            Collection search reports its actual method. Lexical always works. Hybrid and semantic
+            fall back to lexical and say so when no embedding model is configured. Search “{activeCollectionName}” above.
           </p>
         ) : null}
       </section>

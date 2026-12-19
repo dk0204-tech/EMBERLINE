@@ -152,6 +152,9 @@ class Document(Base):
     page_count: Mapped[int] = mapped_column(default=1)
     char_count: Mapped[int] = mapped_column(default=0)
     chunk_count: Mapped[int] = mapped_column(default=0)
+    indexing_status: Mapped[str] = mapped_column(String(24), default="indexed", server_default="indexed")
+    indexing_error: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("ix_documents_user_created", "user_id", "created_at"),)
@@ -218,6 +221,29 @@ class DocumentCollection(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ProjectCollection(Base):
+    """Links an owned project to an owned knowledge collection."""
+
+    __tablename__ = "project_collections"
+
+    id: Mapped[str] = mapped_column(Uuid(as_uuid=False), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("profiles.id", ondelete="CASCADE"), index=True
+    )
+    project_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    collection_id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), ForeignKey("document_collections.id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "collection_id", name="uq_project_collections_pair"),
+        Index("ix_project_collections_user_project", "user_id", "project_id"),
     )
 
 

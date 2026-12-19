@@ -7,6 +7,14 @@ class PageText(BaseModel):
     method: str
 
 
+class DocumentPagesResponse(BaseModel):
+    document_id: str
+    filename: str
+    indexing_status: str = "indexed"
+    pages: list[PageText] = Field(default_factory=list)
+    truncated: bool = False
+
+
 class OcrResult(BaseModel):
     text: str
     pages: list[PageText]
@@ -55,6 +63,9 @@ class DocumentSummary(BaseModel):
     char_count: int
     chunk_count: int
     created_at: str
+    indexing_status: str = "indexed"
+    indexing_error: str | None = None
+    indexed_at: str | None = None
 
 
 class DocumentList(BaseModel):
@@ -73,6 +84,8 @@ class DocumentSearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=1000)
     document_ids: list[str] = Field(default_factory=list, max_length=20)
     mode: str = Field(default="lexical", pattern=r"^(lexical|semantic|hybrid)$")
+    top_k: int | None = Field(default=None, ge=1, le=20)
+    min_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
 class DocumentHit(BaseModel):
@@ -88,6 +101,7 @@ class DocumentSearchResponse(BaseModel):
     hits: list[DocumentHit]
     searched_documents: int
     retrieval: str = "full_text"
+    retrieval_metadata: dict[str, object] = Field(default_factory=dict)
 
 
 class EmbedRequest(BaseModel):
@@ -126,6 +140,7 @@ class CollectionList(BaseModel):
 class CollectionSearchRequest(BaseModel):
     query: str = Field(min_length=2, max_length=1000)
     mode: str = Field(default="lexical", pattern=r"^(lexical|semantic|hybrid)$")
+    top_k: int | None = Field(default=None, ge=1, le=20)
 
 
 class RerankPassage(BaseModel):

@@ -1,7 +1,8 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Copy, ExternalLink, FileText, Globe, Pencil, RefreshCw, Volume2, VolumeX, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, Globe, Pencil, RefreshCw, Volume2, VolumeX, X } from 'lucide-react';
+import Link from 'next/link';
 import { Markdown } from '@/components/shared/Markdown';
 import { ProcessingOrb } from './ProcessingOrb';
 import type { ChatMessage as ChatMessageType } from '@/lib/types';
@@ -48,6 +49,15 @@ export function ChatMessage({
     !['ok', 'off', 'pending', 'not_needed'].includes(message.webSearch.status)
       ? webSearchStatusLabel(message.webSearch.status)
       : '';
+  const sources = message.sources ?? [];
+  const sourceCount = sources.length;
+  const citedMarkers = Array.from(message.content.matchAll(/\[S(\d+)\]/g)).map((match) =>
+    Number(match[1]),
+  );
+  const unknownCitations = Array.from(
+    new Set(citedMarkers.filter((index) => index < 1 || index > sourceCount)),
+  );
+  const metadata = message.retrievalMetadata || {};
 
   const copy = async () => {
     try {
@@ -221,17 +231,62 @@ export function ChatMessage({
           </div>
         ) : null}
 
-        {message.sources?.length && !isStreaming ? (
-          <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Document sources">
-            {message.sources.map((source) => (
-              <span
-                key={`${source.document_id}-${source.page}`}
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--hairline-soft)] px-2 py-0.5 text-[0.6rem] text-[var(--faint)]"
-              >
-                <FileText size={10} />
-                {source.filename} · p.{source.page}
+        {sources.length > 0 && !isStreaming ? (
+          <div className="msg-sources" aria-label="Document sources">
+            <div className="msg-sources-head">
+              <span>
+                Sources ({sourceCount}) · {String(metadata.method || sources[0]?.retrieval || 'retrieval')}
               </span>
-            ))}
+              {typeof metadata.documents_searched === 'number' ? (
+                <span>
+                  {String(metadata.documents_searched)} document(s) searched ·{' '}
+                  {typeof metadata.selected_chunks === 'number'
+                    ? `${String(metadata.selected_chunks)} passage(s) selected`
+                    : `${sourceCount} cited`}
+                  {typeof metadata.duration_ms === 'number' ? ` · ${String(metadata.duration_ms)} ms` : ''}
+                  {metadata.fallback_reason ? ` · fallback: ${String(metadata.fallback_reason)}` : ''}
+                </span>
+              ) : null}
+            </div>
+            <ol className="msg-source-list">
+              {sources.map((source, index) => (
+                <li key={`${source.document_id}-${source.page}-${source.chunk_index ?? index}`} className="msg-source">
+                  <div className="msg-source-title">
+                    <span className="msg-source-index">S{index + 1}</span>
+                    <Link
+                      href={`/library?doc=${encodeURIComponent(source.document_id)}&page=${source.page}`}
+                      className="ws-link"
+                    >
+                      {source.filename} · page {source.page}
+                    </Link>
+                    {typeof source.chunk_index === 'number' ? (
+                      <span className="opacity-60">chunk {source.chunk_index}</span>
+                    ) : null}
+                    {source.retrieval ? (
+                      <span className="opacity-60">method {source.retrieval}</span>
+                    ) : null}
+                    {typeof source.score === 'number' ? (
+                      <span className="opacity-60">score {source.score.toFixed(3)}</span>
+                    ) : null}
+                    {source.collection ? (
+                      <span className="opacity-60">collection {source.collection}</span>
+                    ) : null}
+                  </div>
+                  {source.snippet ? <p className="msg-source-snippet">{source.snippet}</p> : null}
+                </li>
+              ))}
+            </ol>
+            {unknownCitations.length > 0 ? (
+              <p className="mt-1.5 text-[0.62rem] leading-relaxed text-[#f0b4a6]" role="status">
+                Ignored unknown citation marker(s):{' '}
+                {unknownCitations.map((index) => `[S${index}]`).join(' ')}. Only retrieved sources can
+                be cited.
+              </p>
+            ) : null}
+            <p className="msg-source-note">
+              Grounded passages from your own documents. Statements without a citation are model
+              explanation or general knowledge.
+            </p>
           </div>
         ) : null}
 

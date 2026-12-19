@@ -70,7 +70,10 @@ async def get_conversation(
         .order_by(Message.created_at)
     )
     messages = list(rows.scalars().all())
-    detail = ConversationDetail.model_validate(conversation)
+    # Validate the scalar parent fields only: touching the unloaded ``messages``
+    # relationship during async validation raises MissingGreenlet.
+    base = ConversationOut.model_validate(conversation)
+    detail = ConversationDetail(**base.model_dump(), messages=[])
     detail.messages = [MessageOut.model_validate(m) for m in messages]
     for message in detail.messages:
         if not message.attachments:

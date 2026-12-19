@@ -48,3 +48,8 @@ Thumbs.db
 *.swp
 
 .qa-test-credentials.json
+
+# QA token files (must never be published)
+backend/.qa-test-tokens.json
+backend/.qa-rls-tokens.json
+backend/.qa-session-tokens.json

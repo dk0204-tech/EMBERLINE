@@ -96,6 +96,11 @@ export interface SourceRef {
   document_id: string;
   filename: string;
   page: number;
+  chunk_index?: number;
+  retrieval?: string;
+  score?: number;
+  snippet?: string;
+  collection?: string | null;
 }
 
 export interface ChatMessage {
@@ -112,6 +117,8 @@ export interface ChatMessage {
   webSources?: WebSource[];
   webSearch?: WebSearchSummary | null;
   researchStage?: string;
+  retrievalScope?: string;
+  retrievalMetadata?: Record<string, unknown> | null;
   createdAt: number;
   error?: string;
   incomplete?: boolean;
@@ -138,6 +145,12 @@ export interface RemoteAttachment {
   path?: string;
   url?: string;
   document_id?: string;
+  page?: number;
+  chunk_index?: number;
+  retrieval?: string;
+  score?: number;
+  snippet?: string;
+  collection?: string | null;
   id?: string;
   title?: string;
   domain?: string;
@@ -347,6 +360,9 @@ export interface DocumentSummary {
   char_count: number;
   chunk_count: number;
   created_at: string;
+  indexing_status?: string;
+  indexing_error?: string | null;
+  indexed_at?: string | null;
 }
 
 export interface DocumentIngestResult extends DocumentSummary {
@@ -370,6 +386,15 @@ export interface DocumentSearchResult {
   hits: DocumentHit[];
   searched_documents: number;
   retrieval: string;
+  retrieval_metadata?: Record<string, unknown>;
+}
+
+export interface DocumentPagesResult {
+  document_id: string;
+  filename: string;
+  indexing_status: string;
+  pages: OcrPage[];
+  truncated: boolean;
 }
 
 export interface ApiErrorBody {

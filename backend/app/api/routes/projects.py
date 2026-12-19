@@ -19,10 +19,18 @@ from app.database.models import (
 from app.database.session import get_session
 from app.providers.router import ModelRouter
 from app.schemas.phase11 import (
+    ProjectCollectionsUpdate,
     ProjectCreate,
     ProjectDocumentsUpdate,
     ProjectUpdate,
 )
+from app.services.knowledge import (
+    attach_collections_to_project,
+    detach_collection_from_project,
+    project_knowledge_overview,
+    remove_all_project_collections,
+)
+from app.core.config import get_settings
 from app.services.workspace import (
     ensure_profile_row,
     owned_project,
@@ -187,6 +195,8 @@ async def delete_project(
     ).scalars().all()
     for memory in memories:
         await session.delete(memory)
+    # Collection links are removed; collections and documents stay.
+    await remove_all_project_collections(session, project.id)
     await session.delete(project)
     await session.commit()
 
@@ -216,6 +226,40 @@ async def attach_documents(
             session.add(ProjectDocument(project_id=project.id, document_id=document_id))
     await session.commit()
     return await project_detail_payload(session, project)
+
+
+@router.post("/{project_id}/collections", status_code=201)
+async def attach_collections(
+    project_id: str,
+    payload: ProjectCollectionsUpdate,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, object]:
+    project = await owned_project(session, project_id, user.id)
+    await attach_collections_to_project(session, user.id, project.id, payload.collection_ids)
+    return await project_detail_payload(session, project)
+
+
+@router.delete("/{project_id}/collections/{collection_id}", status_code=200)
+async def detach_collection(
+    project_id: str,
+    collection_id: str,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, object]:
+    project = await owned_project(session, project_id, user.id)
+    await detach_collection_from_project(session, user.id, project.id, collection_id)
+    return await project_detail_payload(session, project)
+
+
+@router.get("/{project_id}/knowledge")
+async def project_knowledge(
+    project_id: str,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, object]:
+    project = await owned_project(session, project_id, user.id)
+    return await project_knowledge_overview(session, user.id, project.id, get_settings())
 
 
 @router.delete("/{project_id}/documents/{document_id}", status_code=200)

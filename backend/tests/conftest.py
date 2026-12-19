@@ -25,6 +25,7 @@ GET_SETTINGS_MODULES = [
     "app.api.routes.audio",
     "app.core.rate_limit",
     "app.services.ocr",
+    "app.services.account",
     "app.database.session",
     "app.auth.deps",
 ]

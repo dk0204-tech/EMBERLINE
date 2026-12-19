@@ -18,6 +18,7 @@ Curated model identities are `dk_alpha` (Gemini), `dk_beta` (Groq text), `dk_gam
 - Settings: eight orb presets, quality, reduced motion, theme, account, provider status
 - Workspace (Phase 11): dashboard, projects with instructions and attached documents, Knowledge Library, Prompt Studio, Workflow Studio, user-controlled Memory, Model Forge, Model Hub and private account settings
 - Projects and Knowledge Library: per-user projects, document upload/extraction/chunking, owner-scoped lexical and optional semantic retrieval with page-cited answers
+- Knowledge Intelligence (Phase 12): named collections of owned documents, project–collection attachment and knowledge overview, project-aware chat with explicit context scope, unified lexical/semantic/hybrid retrieval with truthful fallback metadata, numbered source-grounded citations with a page source viewer, indexing status/retry, and deterministic retrieval evaluation (Precision@k, Recall@k, MRR, nDCG@k). Deleting a collection or detaching it from a project keeps documents. See [docs/PHASE12_ROADMAP.md](docs/PHASE12_ROADMAP.md) and [docs/PHASE12_IMPLEMENTATION_REPORT.md](docs/PHASE12_IMPLEMENTATION_REPORT.md).
 - Prompt Studio: reusable prompts, immutable versions, variable rendering that leaves missing variables visible, duplication and delete
 - Workflow Studio: up to 8 sequential text steps, explicit model per step, durable runs, cancellation, lease-based heartbeat and interrupted-run recovery
 - Memory: off by default; explicit global or project-scoped notes that users can inspect, edit, delete or disable
@@ -263,7 +264,7 @@ Open http://localhost:3000.
 
 ### 3. Optional account and persistence
 
-Add the Supabase values to both `.env` files and run the migrations in order: baseline `supabase/migrations/0001_init.sql`, `0002_phase2.sql`, `0003_safety.sql`, then additive feature migrations `backend/migrations/001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`, `004_phase11_workspace.sql`, `005_web_search_accounting.sql`. `0004_drop_legacy_image_base64.sql` is a separate manual step that is safe only after the image backfill is verified. Create a private `generated-images` bucket. Without them the app runs in guest mode: guest chat works, history is local, the account button explains why sign-in is unavailable; Phase 11 workspace routes require a verified session.
+Add the Supabase values to both `.env` files and run the migrations in order: baseline `supabase/migrations/0001_init.sql`, `0002_phase2.sql`, `0003_safety.sql`, then additive feature migrations `backend/migrations/001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`, `004_phase11_workspace.sql`, `005_web_search_accounting.sql`, `006_phase12_knowledge_intelligence.sql`. Migration 006 adds `project_collections` (RLS owner policy) and document indexing status columns; it is additive and does not alter Phase 11 objects. `0004_drop_legacy_image_base64.sql` is a separate manual step that is safe only after the image backfill is verified. Create a private `generated-images` bucket. Without them the app runs in guest mode: guest chat works, history is local, the account button explains why sign-in is unavailable; Phase 11 workspace routes require a verified session.
 
 ---
 
@@ -386,6 +387,9 @@ Base path: `/api/v1`. Interactive docs at `/docs`.
 | POST | `/api/v1/documents/ingest` | Chunk and index an owned document |
 | GET/DELETE | `/api/v1/documents`, `/{id}` | List or delete owned documents |
 | POST | `/api/v1/documents/search` | Full-text retrieval with page references |
+| GET/POST/PATCH/DELETE | `/api/v1/collections`, `/{id}`, `/{id}/documents`, `/{id}/search` | Owner-scoped document collections and collection-scoped retrieval with metadata |
+| GET/POST/DELETE | `/api/v1/projects/{id}/knowledge`, `/collections`, `/collections/{collection_id}` | Project knowledge overview and owned collection attach/detach |
+| GET/POST | `/api/v1/documents/{id}/pages`, `/api/v1/documents/{id}/reindex` | Owner-only source pages and idempotent embedding retry |
 | POST | `/api/v1/vision/analyze` | Multipart image + prompt |
 | POST | `/api/v1/images/generate` | Prompt + aspect ratio, idempotency key |
 | GET | `/api/v1/images/history` | Signed URLs for the signed-in user |
@@ -476,7 +480,7 @@ See the detailed table in [DEPLOYMENT.md](docs/DEPLOYMENT.md#10-troubleshooting)
 - Provider keys, `TAVILY_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and `DATABASE_URL` live only in the backend environment; no secret uses `NEXT_PUBLIC_*`.
 - CORS is an explicit allowlist; Next.js/proxy gate protected routes on the server and every backend route verifies the Supabase token.
 - Uploads are checked by magic bytes, size and page count; files are processed in memory; storage paths are user-owned.
-- Every conversation and Phase 11 workspace query is user-scoped; PostgreSQL RLS migrations 001, 003, 004 and 005 protect direct database access. Migration 005 server-owned accounting tables are default-deny with no anon policies.
+- Every conversation, Phase 11 workspace and Phase 12 knowledge query is user-scoped; PostgreSQL RLS migrations 001, 003, 004, 005 and 006 protect direct database access. Migration 006 `project_collections` also requires matching project and collection owners; migration 005 server-owned accounting tables are default-deny with no anon policies.
 - Model IDs are server-allowlisted; hidden or paid models cannot be selected; `dk_delta` is browser-local only and never silently falls back to a hosted provider.
 - Rate limits are durable PostgreSQL counters per user or hashed IP; web-search accounting fails closed when durable PostgreSQL accounting cannot verify a reservation, and cache keys are user-scoped.
 - Memory is off by default and never auto-ingested from conversations/documents; Forge training never reads user account tables.

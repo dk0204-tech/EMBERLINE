@@ -26,6 +26,7 @@ import type {
   ConversationSummary,
   DocumentCoverage,
   DocumentIngestResult,
+  DocumentPagesResult,
   DocumentSearchResult,
   DocumentSummary,
   GenerationMetadata,
@@ -154,13 +155,25 @@ export const api = {
     });
   },
   documents: (token: string) => request<{ documents: DocumentSummary[] }>('/api/v1/documents', { token }),
-  searchDocuments: (query: string, documentIds: string[], token: string) =>
+  searchDocuments: (
+    query: string,
+    documentIds: string[],
+    token: string,
+    options?: { mode?: 'lexical' | 'semantic' | 'hybrid'; topK?: number },
+  ) =>
     request<DocumentSearchResult>('/api/v1/documents/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, document_ids: documentIds }),
+      body: JSON.stringify({
+        query,
+        document_ids: documentIds,
+        ...(options?.mode ? { mode: options.mode } : {}),
+        ...(options?.topK ? { top_k: options.topK } : {}),
+      }),
       token,
     }),
+  documentPages: (id: string, token: string) =>
+    request<DocumentPagesResult>(`/api/v1/documents/${encodeURIComponent(id)}/pages`, { token }),
   deleteDocument: (id: string, token: string) =>
     request<void>(`/api/v1/documents/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
   exportAccount: async (token: string): Promise<Blob> => {
@@ -337,6 +350,8 @@ export interface StreamHandlers {
     context?: ContextMetadata;
     generation?: GenerationMetadata;
     document_coverage?: DocumentCoverage;
+    retrieval_scope?: string;
+    collection_ids?: string[];
     response_mode?: string;
     response_length?: string;
     web_search?: WebSearchSummary | null;
@@ -365,7 +380,12 @@ export interface StreamHandlers {
   onError: (error: ApiError) => void;
   onWarning?: (message: string) => void;
   onProvider?: (provider: { provider: string; model: string }) => void;
-  onSources?: (sources: SourceRef[], retrieval: string) => void;
+  onSources?: (
+    sources: SourceRef[],
+    retrieval: string,
+    metadata?: Record<string, unknown>,
+    scope?: string,
+  ) => void;
   onResearch?: (data: { stage: string; [key: string]: unknown }) => void;
   onWebSources?: (sources: WebSource[], webSearch: WebSearchSummary | null) => void;
 }
@@ -378,6 +398,8 @@ interface StreamOptions {
   token?: string | null;
   documentIds?: string[];
   projectId?: string | null;
+  contextScope?: 'auto' | 'project' | 'collection' | 'global';
+  collectionId?: string | null;
   useMemory?: boolean;
   allowFallback?: boolean;
   responseMode?: ResponseMode;
@@ -434,6 +456,8 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
         request_id: options.requestId,
         document_ids: options.documentIds ?? [],
         project_id: options.projectId ?? null,
+        context_scope: options.contextScope ?? 'auto',
+        collection_id: options.collectionId ?? null,
         use_memory: options.useMemory ?? true,
         allow_fallback: options.allowFallback ?? false,
         response_mode: options.responseMode ?? 'balanced',
@@ -494,7 +518,12 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
         else if (event === 'warning') handlers.onWarning?.(String(data.message ?? ''));
         else if (event === 'provider') handlers.onProvider?.(data as never);
         else if (event === 'sources')
-          handlers.onSources?.((data.sources as SourceRef[]) ?? [], String(data.retrieval ?? ''));
+          handlers.onSources?.(
+            (data.sources as SourceRef[]) ?? [],
+            String(data.retrieval ?? ''),
+            (data.retrieval_metadata as Record<string, unknown>) ?? {},
+            typeof data.retrieval_scope === 'string' ? data.retrieval_scope : undefined,
+          );
         else if (event === 'research')
           handlers.onResearch?.(data as { stage: string; [key: string]: unknown });
         else if (event === 'web_sources')

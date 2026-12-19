@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from sqlalchemy import func, select
@@ -30,8 +31,10 @@ from app.schemas.documents import (
     CollectionRename,
     CollectionSearchRequest,
     CollectionSummary,
+    PageText,
     DocumentIngestResponse,
     DocumentList,
+    DocumentPagesResponse,
     DocumentSearchRequest,
     DocumentSearchResponse,
     DocumentSummary,
@@ -45,17 +48,15 @@ from app.services.conversations import ensure_profile
 from app.services.document_index import chunk_pages, search_chunks
 from app.services.ocr import extract_document
 from app.services.reranking import RerankingService
+from app.services.retrieval import retrieve
 from app.services.semantic_index import (
     add_documents_to_collection,
     create_collection,
     delete_collection,
-    hybrid_search,
     index_document,
     list_collections,
     remove_documents_from_collection,
     rename_collection,
-    search_collection,
-    semantic_search,
 )
 
 logger = logging.getLogger("emberline.documents")
@@ -159,6 +160,9 @@ async def ingest_document(
                 char_count=existing.char_count,
                 chunk_count=existing.chunk_count,
                 created_at=existing.created_at.isoformat(),
+                indexing_status=existing.indexing_status or "indexed",
+                indexing_error=existing.indexing_error,
+                indexed_at=existing.indexed_at.isoformat() if existing.indexed_at else None,
                 engine="cached",
                 truncated=existing.char_count > len(preview),
                 duplicate=True,
@@ -178,6 +182,7 @@ async def ingest_document(
 
     async with session_scope() as session:
         await ensure_profile(session, user.id, user.email)
+        partial = bool(extracted.truncated or over_limit)
         document = Document(
             user_id=user.id,
             filename=name,
@@ -186,6 +191,8 @@ async def ingest_document(
             page_count=max(1, len(extracted.pages)),
             char_count=extracted.char_count,
             chunk_count=len(chunks),
+            indexing_status="partially_indexed" if partial else "indexed",
+            indexed_at=datetime.now(timezone.utc),
         )
         session.add(document)
         await session.flush()
@@ -208,6 +215,8 @@ async def ingest_document(
             char_count=document.char_count,
             chunk_count=len(chunks),
             created_at=document.created_at.isoformat(),
+            indexing_status=document.indexing_status,
+            indexed_at=document.indexed_at.isoformat() if document.indexed_at else None,
             engine=extracted.engine,
             truncated=extracted.truncated or over_limit,
             duplicate=False,
@@ -240,25 +249,12 @@ async def list_documents(
                 char_count=row.char_count,
                 chunk_count=row.chunk_count,
                 created_at=row.created_at.isoformat(),
+                indexing_status=row.indexing_status or "indexed",
+                indexing_error=row.indexing_error,
+                indexed_at=row.indexed_at.isoformat() if row.indexed_at else None,
             )
             for row in rows.scalars().all()
         ]
-    )
-
-
-async def _search(session: AsyncSession, user_id: str, payload: DocumentSearchRequest):
-    settings = get_settings()
-    if payload.mode == "lexical":
-        return await search_chunks(
-            session, user_id, payload.query, payload.document_ids, limit=settings.retrieval_chunks
-        )
-    service = EmbeddingService(settings)
-    if payload.mode == "semantic":
-        return await semantic_search(
-            session, user_id, payload.query, service, settings, payload.document_ids, settings.retrieval_chunks
-        )
-    return await hybrid_search(
-        session, user_id, payload.query, service, settings, payload.document_ids, settings.retrieval_chunks
     )
 
 
@@ -268,12 +264,97 @@ async def search_document(
     user: AuthUser = Depends(user_required),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentSearchResponse:
-    hits, method = await _search(session, user.id, payload)
-    statement = select(func.count(Document.id)).where(Document.user_id == user.id)
-    if payload.document_ids:
-        statement = statement.where(Document.id.in_(payload.document_ids))
-    count = int((await session.execute(statement)).scalar_one())
-    return DocumentSearchResponse(hits=hits, searched_documents=count, retrieval=method)
+    outcome = await retrieve(
+        session,
+        user.id,
+        payload.query,
+        settings=get_settings(),
+        document_ids=payload.document_ids or None,
+        mode=payload.mode,
+        limit=payload.top_k,
+        min_score=payload.min_score,
+    )
+    return DocumentSearchResponse(
+        hits=outcome.hits,
+        searched_documents=outcome.documents_searched,
+        retrieval=outcome.method,
+        retrieval_metadata=outcome.public_metadata(),
+    )
+
+
+@router.post("/api/v1/documents/{document_id}/reindex", response_model=EmbedResponse)
+async def reindex_document(
+    document_id: str,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> EmbedResponse:
+    """Idempotent retry: re-embeds only missing or changed chunks."""
+    document = await session.get(Document, document_id)
+    if document is None or document.user_id != user.id:
+        raise AppError("document_not_found", "Document not found.", 404)
+    settings = get_settings()
+    service = EmbeddingService(settings)
+    if not service.configured:
+        raise AppError(
+            "embedding_not_configured",
+            "No embedding model is configured on the server. Set EMBEDDING_MODEL_ID.",
+            503,
+        )
+    try:
+        embedded_count, model_id, dimensions = await index_document(
+            session, user.id, document.id, service, settings
+        )
+    except AppError as exc:
+        document.indexing_status = "failed"
+        document.indexing_error = str(exc.message)[:400]
+        await session.commit()
+        raise
+    document.indexing_status = (
+        "partially_indexed" if document.chunk_count >= settings.max_document_chunks else "indexed"
+    )
+    document.indexing_error = None
+    document.indexed_at = datetime.now(timezone.utc)
+    await session.commit()
+    return EmbedResponse(
+        document_id=document.id,
+        chunk_count=embedded_count,
+        model_id=model_id,
+        dimensions=dimensions,
+    )
+
+
+@router.get("/api/v1/documents/{document_id}/pages", response_model=DocumentPagesResponse)
+async def document_pages(
+    document_id: str,
+    user: AuthUser = Depends(user_required),
+    session: AsyncSession = Depends(get_session),
+) -> DocumentPagesResponse:
+    """Owner-only source inspection for citations and page navigation."""
+    document = await session.get(Document, document_id)
+    if document is None or document.user_id != user.id:
+        raise AppError("document_not_found", "Document not found.", 404)
+    chunks = (
+        await session.execute(
+            select(DocumentChunk)
+            .where(DocumentChunk.document_id == document.id)
+            .order_by(DocumentChunk.page, DocumentChunk.chunk_index)
+            .limit(200)
+        )
+    ).scalars().all()
+    by_page: dict[int, list[str]] = {}
+    for chunk in chunks:
+        by_page.setdefault(int(chunk.page), []).append(chunk.content)
+    pages = [
+        PageText(page=page, text="\n\n".join(parts)[:4000], method="text")
+        for page, parts in sorted(by_page.items())
+    ]
+    return DocumentPagesResponse(
+        document_id=document.id,
+        filename=document.filename,
+        indexing_status=document.indexing_status or "indexed",
+        pages=pages,
+        truncated=len(chunks) >= 200,
+    )
 
 
 @router.post("/api/v1/documents/{document_id}/embed", response_model=EmbedResponse)
@@ -385,19 +466,21 @@ async def collection_search_route(
     user: AuthUser = Depends(user_required),
     session: AsyncSession = Depends(get_session),
 ) -> DocumentSearchResponse:
-    settings = get_settings()
-    service = EmbeddingService(settings)
-    hits, method, count = await search_collection(
+    outcome = await retrieve(
         session,
         user.id,
-        collection_id,
         payload.query,
-        service,
-        settings,
+        settings=get_settings(),
+        collection_id=collection_id,
         mode=payload.mode,
-        limit=settings.retrieval_chunks,
+        limit=payload.top_k,
     )
-    return DocumentSearchResponse(hits=hits, searched_documents=count, retrieval=method)
+    return DocumentSearchResponse(
+        hits=outcome.hits,
+        searched_documents=outcome.documents_searched,
+        retrieval=outcome.method,
+        retrieval_metadata=outcome.public_metadata(),
+    )
 
 
 @router.post("/api/v1/rerank", response_model=RerankResponse)

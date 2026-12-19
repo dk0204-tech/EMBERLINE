@@ -411,7 +411,7 @@ export function PromptStudio({ initialPromptId }: { initialPromptId?: string }) 
       {error ? <div className="ws-error" role="alert" style={{ marginBottom: '1rem' }}>{error}</div> : null}
       {message ? <div className="ws-ok" role="status" style={{ marginBottom: '1rem' }}>{message}</div> : null}
 
-      <div className="ws-grid sidebar">
+      <div className="ws-grid split">
         <section className="ws-card" aria-label="Saved prompts">
           <div className="ws-form-stack">
             <div className="ws-search" style={{ width: '100%' }}>

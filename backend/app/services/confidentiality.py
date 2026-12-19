@@ -291,6 +291,7 @@ def configured_secret_values(settings: Settings) -> tuple[str, ...]:
         "hf_token",
         "cloudflare_api_token",
         "supabase_service_role_key",
+        "supabase_secret_key",
         "tavily_api_key",
     ):
         value = str(getattr(settings, name, "") or "").strip()

@@ -73,9 +73,34 @@ export interface ProjectSummary {
   document_count: number;
 }
 
+export interface ProjectCollectionSummary {
+  id: string;
+  name: string;
+  document_count: number;
+}
+
+export interface ProjectKnowledgeOverview {
+  project_id: string;
+  collections: ProjectCollectionSummary[];
+  total_collections: number;
+  total_documents: number;
+  indexed_documents: number;
+  awaiting_indexing: number;
+  failed_indexing: number;
+  retrieval: {
+    available: boolean;
+    lexical_available: boolean;
+    semantic_available: boolean;
+    hybrid_available: boolean;
+    default_method: string;
+    embedding_model: string | null;
+  };
+}
+
 export interface ProjectDetail extends ProjectSummary {
   instructions: string;
   documents: DocumentSummary[];
+  collections?: ProjectCollectionSummary[];
   conversations: {
     id: string;
     title: string;
@@ -186,6 +211,12 @@ export interface SearchResponse {
   total: number;
   limit: number;
   offset: number;
+}
+
+export interface DocumentCollection {
+  id: string;
+  name: string;
+  document_ids: string[];
 }
 
 export interface BaseModelInfo {

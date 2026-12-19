@@ -49,7 +49,11 @@ import type {
   DocumentSummary,
   ModelInfo,
   PublicConfig,
+  SourceRef,
 } from '@/lib/types';
+import type { ProjectCollectionSummary } from '@/lib/phase11';
+
+type ContextScope = 'auto' | 'project' | 'collection' | 'global';
 import {
   DEFAULT_TASK,
   latestThroughput,
@@ -81,10 +85,18 @@ function mapRemoteMessages(
       domain?: string;
       published_date?: string | null;
       retrieved_at?: string | null;
-      description?: string;
+            description?: string;
       relevance?: number | null;
       used?: boolean;
       excluded_reason?: string | null;
+      document_id?: string;
+      filename?: string;
+      page?: number;
+      chunk_index?: number;
+      retrieval?: string;
+      score?: number;
+      snippet?: string;
+      collection?: string | null;
     }[] | null;
     created_at?: string;
   }[],
@@ -97,6 +109,18 @@ function mapRemoteMessages(
     images: (message.attachments ?? [])
       .filter((item) => item.type !== 'web_source' && item.url && item.mime)
       .map((item) => ({ mime: item.mime as string, data: '', url: item.url, path: item.path })),
+    sources: (message.attachments ?? [])
+      .filter((item) => item.type === 'document_source' && item.document_id)
+      .map((item) => ({
+        document_id: item.document_id as string,
+        filename: item.filename || 'Document',
+        page: item.page ?? 1,
+        chunk_index: item.chunk_index,
+        retrieval: item.retrieval,
+        score: item.score,
+        snippet: item.snippet,
+        collection: item.collection ?? null,
+      })) as SourceRef[],
     webSources: (message.attachments ?? [])
       .filter((item) => item.type === 'web_source' && item.url)
       .map((item) => ({
@@ -157,6 +181,12 @@ export function ChatWorkspace() {
     return new URLSearchParams(window.location.search).get('project');
   });
   const [projectName, setProjectName] = useState<string | null>(null);
+  const [projectCollections, setProjectCollections] = useState<ProjectCollectionSummary[]>([]);
+  const [ownedCollections, setOwnedCollections] = useState<
+    { id: string; name: string; document_count?: number }[]
+  >([]);
+  const [contextScope, setContextScope] = useState<ContextScope>(projectId ? 'project' : 'global');
+  const [collectionId, setCollectionId] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
@@ -453,9 +483,32 @@ export function ChatWorkspace() {
     responseLength: settings.responseLength,
     webSearch: webSearchOptions,
     projectId,
+    contextScope,
+    collectionId: contextScope === 'collection' ? collectionId : null,
     useMemory: true,
     onExchange: handleExchange,
   });
+
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    phase11Api
+      .collections(token)
+      .then((data) => {
+        if (!active) return;
+        setOwnedCollections(
+          data.collections.map((item) => ({
+            id: item.id,
+            name: item.name,
+            document_count: item.document_ids.length,
+          })),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   useEffect(() => {
     if (!projectId || !token) return;
@@ -465,6 +518,7 @@ export function ChatWorkspace() {
       .then((project) => {
         if (!active) return;
         setProjectName(project.name);
+        setProjectCollections(project.collections || []);
         if (project.preferred_model && !userManuallyChoseModel) {
           setModel((current) =>
             current === project.preferred_model || !models.some((item) => item.id === project.preferred_model)
@@ -844,6 +898,47 @@ export function ChatWorkspace() {
               >
                 Project · {projectName || 'loading'}
               </Link>
+            ) : null}
+            {token && remoteHistory ? (
+              <label className="chat-scope" title="Retrieval scope is enforced by the backend">
+                <span>Scope</span>
+                <select
+                  aria-label="Knowledge context scope"
+                  value={contextScope === 'collection' ? `collection:${collectionId || ''}` : contextScope}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    if (value.startsWith('collection:')) {
+                      setContextScope('collection');
+                      setCollectionId(value.slice('collection:'.length) || null);
+                    } else {
+                      setContextScope(value as ContextScope);
+                      setCollectionId(null);
+                    }
+                    setDocuments([]);
+                  }}
+                >
+                  {projectId ? <option value="project">Project knowledge</option> : null}
+                  <option value="global">Global chat</option>
+                  {(projectId ? projectCollections : ownedCollections).map((item) => (
+                    <option key={item.id} value={`collection:${item.id}`}>
+                      Collection · {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {token && remoteHistory && contextScope !== 'global' ? (
+              <span
+                className="hidden rounded-full border border-[var(--hairline-soft)] px-2 py-0.5 text-[0.58rem] text-[var(--faint)] lg:inline"
+                title="The backend verifies project and collection ownership before retrieval"
+              >
+                {projectId
+                  ? `${projectCollections.length} attached collection(s)`
+                  : contextScope === 'collection'
+                    ? 'Collection scope'
+                    : 'No project scope'}
+                {localMode ? ' · local model cannot retrieve documents' : ''}
+              </span>
             ) : null}
             {loadingConversation ? <span className="spinner" aria-label="Loading conversation" /> : null}
             {!remoteHistory ? (

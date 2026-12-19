@@ -90,6 +90,10 @@ class ProjectDocumentsUpdate(BaseModel):
     document_ids: list[str] = Field(min_length=1, max_length=50)
 
 
+class ProjectCollectionsUpdate(BaseModel):
+    collection_ids: list[str] = Field(min_length=1, max_length=50)
+
+
 # ---------------------------------------------------------------- memory
 
 

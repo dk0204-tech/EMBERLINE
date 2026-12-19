@@ -80,15 +80,14 @@ async def create_job(user_id: str) -> DeletionJob:
 
 
 async def _delete_auth_user(settings: Settings, user_id: str) -> tuple[bool, str | None]:
-    if not (settings.supabase_url and settings.supabase_service_role_key):
+    if not (settings.supabase_url and settings.supabase_secret_key):
         return False, "auth_admin_not_configured"
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             response = await client.delete(
                 f"{settings.supabase_url.rstrip('/')}/auth/v1/admin/users/{user_id}",
                 headers={
-                    "Authorization": f"Bearer {settings.supabase_service_role_key}",
-                    "apikey": settings.supabase_service_role_key,
+                    "apikey": settings.supabase_secret_key,
                 },
             )
     except httpx.HTTPError:
@@ -127,12 +126,13 @@ async def process_job(
     if storage_failed:
         async with session_scope() as session:
             job = await session.get(DeletionJob, job_id)
-            if job is not None:
-                job.status = "failed"
-                job.last_error = "storage_cleanup_incomplete"
-                job.updated_at = datetime.now(timezone.utc)
-                await session.commit()
-                return job
+            if job is None:
+                raise AppError("deletion_job_not_found", "Deletion job not found.", 404)
+            job.status = "failed"
+            job.last_error = "storage_cleanup_incomplete"
+            job.updated_at = datetime.now(timezone.utc)
+            await session.commit()
+            return job
 
     try:
         async with session_scope() as session:
@@ -158,12 +158,13 @@ async def process_job(
         logger.exception("deletion_database_failed job=%s", job_id)
         async with session_scope() as session:
             job = await session.get(DeletionJob, job_id)
-            if job is not None:
-                job.status = "failed"
-                job.last_error = "database_cleanup_failed"
-                job.updated_at = datetime.now(timezone.utc)
-                await session.commit()
-                return job
+            if job is None:
+                raise AppError("deletion_job_not_found", "Deletion job not found.", 404)
+            job.status = "failed"
+            job.last_error = "database_cleanup_failed"
+            job.updated_at = datetime.now(timezone.utc)
+            await session.commit()
+            return job
 
     auth_ok, auth_error = await _delete_auth_user(settings, user_id)
     async with session_scope() as session:

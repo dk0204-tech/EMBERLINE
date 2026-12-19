@@ -1,8 +1,9 @@
 import { API_BASE_URL, ApiError, apiRequest } from './api';
-import type { ApiErrorBody, DocumentIngestResult } from './types';
+import type { ApiErrorBody, DocumentIngestResult, DocumentSearchResult } from './types';
 import type {
   BaseModelInfo,
   DashboardResponse,
+  DocumentCollection,
   ForgeArtifact,
   ForgeDataset,
   ForgeEvaluation,
@@ -100,6 +101,23 @@ export const phase11Api = {
     }),
   deleteProject: (id: string, token: string) =>
     apiRequest<void>(`/api/v1/projects/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
+  attachProjectCollections: (id: string, token: string, collectionIds: string[]) =>
+    apiRequest<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}/collections`, {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ collection_ids: collectionIds }),
+      token,
+    }),
+  detachProjectCollection: (id: string, collectionId: string, token: string) =>
+    apiRequest<ProjectDetail>(
+      `/api/v1/projects/${encodeURIComponent(id)}/collections/${encodeURIComponent(collectionId)}`,
+      { method: 'DELETE', token },
+    ),
+  projectKnowledge: (id: string, token: string) =>
+    apiRequest<import('./phase11').ProjectKnowledgeOverview>(
+      `/api/v1/projects/${encodeURIComponent(id)}/knowledge`,
+      { token },
+    ),
   attachProjectDocuments: (id: string, token: string, documentIds: string[]) =>
     apiRequest<ProjectDetail>(`/api/v1/projects/${encodeURIComponent(id)}/documents`, {
       method: 'POST',
@@ -443,6 +461,63 @@ export const phase11Api = {
   },
   deleteDocument: (id: string, token: string) =>
     apiRequest<void>(`/api/v1/documents/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
+  reindexDocument: (id: string, token: string) =>
+    apiRequest<{ document_id: string; chunk_count: number; model_id: string; dimensions: number }>(
+      `/api/v1/documents/${encodeURIComponent(id)}/reindex`,
+      { method: 'POST', token },
+    ),
+  documentPages: (id: string, token: string) =>
+    apiRequest<import('./types').DocumentPagesResult>(
+      `/api/v1/documents/${encodeURIComponent(id)}/pages`,
+      { token },
+    ),
+
+  // ------------------------------------------------------------ collections
+  collections: (token: string) =>
+    apiRequest<{ collections: DocumentCollection[] }>('/api/v1/collections', { token }),
+  createCollection: (token: string, name: string) =>
+    apiRequest<DocumentCollection>('/api/v1/collections', {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ name }),
+      token,
+    }),
+  renameCollection: (id: string, token: string, name: string) =>
+    apiRequest<DocumentCollection>(`/api/v1/collections/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ name }),
+      token,
+    }),
+  deleteCollection: (id: string, token: string) =>
+    apiRequest<void>(`/api/v1/collections/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
+  addCollectionDocuments: (id: string, token: string, documentIds: string[]) =>
+    apiRequest<DocumentCollection>(`/api/v1/collections/${encodeURIComponent(id)}/documents`, {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ document_ids: documentIds }),
+      token,
+    }),
+  removeCollectionDocuments: (id: string, token: string, documentIds: string[]) =>
+    apiRequest<DocumentCollection>(`/api/v1/collections/${encodeURIComponent(id)}/documents`, {
+      method: 'DELETE',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ document_ids: documentIds }),
+      token,
+    }),
+  searchCollection: (
+    id: string,
+    token: string,
+    query: string,
+    mode: 'lexical' | 'semantic' | 'hybrid' = 'lexical',
+    topK?: number,
+  ) =>
+    apiRequest<DocumentSearchResult>(`/api/v1/collections/${encodeURIComponent(id)}/search`, {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify(topK ? { query, mode, top_k: topK } : { query, mode }),
+      token,
+    }),
   exportAccount: async (token: string): Promise<Blob> => {
     let response: Response;
     try {

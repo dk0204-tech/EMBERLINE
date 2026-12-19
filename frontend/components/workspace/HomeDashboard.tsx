@@ -159,7 +159,7 @@ export function HomeDashboard() {
         </div>
       </div>
 
-      <div className="ws-grid sidebar">
+      <div className="ws-grid split">
         <div className="ws-grid" style={{ gap: '1rem' }}>
           <section className="ws-card" aria-labelledby="home-conversations">
             <div className="ws-card-head">

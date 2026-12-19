@@ -8,13 +8,21 @@ import { useAuth } from '@/hooks/useAuth';
 import { api } from '@/lib/api';
 import { phase11Api } from '@/lib/phase11-api';
 import { errorMessage, formatDate } from '@/lib/phase11-format';
-import type { ProjectDetail } from '@/lib/phase11';
+import type {
+  DocumentCollection,
+  ProjectDetail,
+  ProjectKnowledgeOverview,
+} from '@/lib/phase11';
 import type { DocumentSummary, ModelInfo } from '@/lib/types';
 
 export function ProjectDetailView({ projectId }: { projectId: string }) {
   const router = useRouter();
   const { token, ready } = useAuth();
   const [project, setProject] = useState<ProjectDetail | null>(null);
+  const [knowledge, setKnowledge] = useState<ProjectKnowledgeOverview | null>(null);
+  const [allCollections, setAllCollections] = useState<DocumentCollection[]>([]);
+  const [selectedCollections, setSelectedCollections] = useState<string[]>([]);
+  const [collectionBusy, setCollectionBusy] = useState<string | null>(null);
   const [allDocs, setAllDocs] = useState<DocumentSummary[]>([]);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -53,8 +61,19 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
       const data = await phase11Api.project(projectId, token);
       applyProject(data);
       setError(null);
-      const docs = await api.documents(token).catch(() => ({ documents: [] }));
+      const [docs, collectionsData, overview] = await Promise.all([
+        api.documents(token).catch(() => ({ documents: [] })),
+        phase11Api.collections(token).catch(() => ({ collections: [] })),
+        phase11Api.projectKnowledge(projectId, token).catch(() => null),
+      ]);
       setAllDocs(docs.documents);
+      setAllCollections(collectionsData.collections);
+      setKnowledge(overview);
+      setSelectedCollections((current) =>
+        current.filter((id) =>
+          !((data.collections || []).some((item) => item.id === id)),
+        ),
+      );
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -139,6 +158,51 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
     }
   };
 
+  const refreshKnowledge = async (id: string) => {
+    if (!token) return;
+    const overview = await phase11Api.projectKnowledge(id, token).catch(() => null);
+    setKnowledge(overview);
+  };
+
+  const attachCollections = async () => {
+    if (!token || !project || collectionBusy || selectedCollections.length === 0) return;
+    setCollectionBusy('attach');
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await phase11Api.attachProjectCollections(
+        project.id,
+        token,
+        selectedCollections,
+      );
+      applyProject(updated);
+      setSelectedCollections([]);
+      await refreshKnowledge(project.id);
+      setMessage('Collections attached. Project chat retrieval now includes their documents.');
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCollectionBusy(null);
+    }
+  };
+
+  const detachCollection = async (collectionId: string) => {
+    if (!token || !project || collectionBusy) return;
+    setCollectionBusy(collectionId);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await phase11Api.detachProjectCollection(project.id, collectionId, token);
+      applyProject(updated);
+      await refreshKnowledge(project.id);
+      setMessage('Collection detached. The collection and its documents were kept.');
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setCollectionBusy(null);
+    }
+  };
+
   const addNote = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!token || !project || !note.trim() || noteBusy) return;
@@ -206,6 +270,9 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
 
   const attachedIds = new Set(project.documents.map((doc) => doc.id));
   const available = allDocs.filter((doc) => !attachedIds.has(doc.id));
+  const attachedCollectionIds = new Set((project.collections || []).map((item) => item.id));
+  const availableCollections = allCollections.filter((item) => !attachedCollectionIds.has(item.id));
+  const overview = knowledge;
 
   return (
     <div className="ws-content">
@@ -240,7 +307,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
       {error ? <div className="ws-error" role="alert" style={{ marginBottom: '1rem' }}>{error}</div> : null}
       {message ? <div className="ws-ok" role="status" style={{ marginBottom: '1rem' }}>{message}</div> : null}
 
-      <div className="ws-grid sidebar">
+      <div className="ws-grid split">
         <div className="ws-grid" style={{ gap: '1rem' }}>
           <section className="ws-card">
             <div className="ws-card-head"><h2>Project settings</h2></div>
@@ -393,6 +460,125 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
         </div>
 
         <div className="ws-grid" style={{ gap: '1rem' }}>
+          <section className="ws-card" aria-labelledby="project-knowledge-title">
+            <div className="ws-card-head">
+              <h2 id="project-knowledge-title">Project knowledge</h2>
+              <span className="ws-badge">
+                {project.collections?.length ?? 0} collection(s)
+              </span>
+            </div>
+            <p className="ws-muted">
+              Attach collections to add their documents to project chat retrieval. Detaching a
+              collection never deletes the collection or its documents.
+            </p>
+            <div className="ws-grid three" style={{ gap: '0.6rem', marginTop: '0.8rem' }}>
+              <div className="ws-kpi">
+                <span>Collections</span>
+                <strong style={{ fontSize: '1.35rem' }}>{overview?.total_collections ?? 0}</strong>
+              </div>
+              <div className="ws-kpi">
+                <span>Documents</span>
+                <strong style={{ fontSize: '1.35rem' }}>{overview?.total_documents ?? 0}</strong>
+              </div>
+              <div className="ws-kpi">
+                <span>Indexed</span>
+                <strong style={{ fontSize: '1.35rem' }}>{overview?.indexed_documents ?? 0}</strong>
+              </div>
+            </div>
+            <p className="ws-faint" style={{ marginTop: '0.55rem' }}>
+              Retrieval:{' '}
+              {overview
+                ? overview.retrieval.available
+                  ? `${overview.retrieval.default_method} (lexical${overview.retrieval.semantic_available ? ' + semantic' : ''})`
+                  : 'unavailable — attach indexed documents first'
+                : 'loading…'}
+              {overview && (overview.awaiting_indexing > 0 || overview.failed_indexing > 0)
+                ? ` · ${overview.awaiting_indexing} awaiting indexing · ${overview.failed_indexing} failed`
+                : ''}
+            </p>
+
+            {(project.collections || []).length === 0 ? (
+              <p className="ws-faint" style={{ marginTop: '0.7rem' }}>
+                No collections attached. Project chat uses only directly attached documents.
+              </p>
+            ) : (
+              <div className="ws-list" style={{ marginTop: '0.5rem' }}>
+                {(project.collections || []).map((collection) => (
+                  <div key={collection.id} className="ws-list-row">
+                    <div className="grow">
+                      <strong>{collection.name}</strong>
+                      <p className="meta">{collection.document_count} document(s) · available to project chat</p>
+                    </div>
+                    <Link
+                      href={`/library?collection=${collection.id}`}
+                      className="ws-btn sm"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      Open
+                    </Link>
+                    <button
+                      type="button"
+                      className="ws-btn sm"
+                      disabled={collectionBusy === collection.id}
+                      onClick={() => void detachCollection(collection.id)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div style={{ marginTop: '0.9rem' }}>
+              <span className="ws-label">Attach collections</span>
+              {availableCollections.length === 0 ? (
+                <p className="ws-faint" style={{ marginTop: '0.4rem' }}>
+                  {allCollections.length === 0
+                    ? 'Create collections in Knowledge Library first.'
+                    : 'All of your collections are attached to this project.'}
+                </p>
+              ) : (
+                <>
+                  <div className="ws-list" style={{ marginTop: '0.3rem' }}>
+                    {availableCollections.map((collection) => {
+                      const checked = selectedCollections.includes(collection.id);
+                      return (
+                        <label key={collection.id} className="ws-list-row" style={{ cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setSelectedCollections((current) =>
+                                checked
+                                  ? current.filter((id) => id !== collection.id)
+                                  : [...current, collection.id],
+                              )
+                            }
+                          />
+                          <div className="grow">
+                            <strong>{collection.name}</strong>
+                            <p className="meta">{collection.document_ids.length} document(s)</p>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    className="ws-btn sm primary"
+                    style={{ marginTop: '0.6rem' }}
+                    disabled={selectedCollections.length === 0 || collectionBusy === 'attach'}
+                    onClick={() => void attachCollections()}
+                  >
+                    {collectionBusy === 'attach'
+                      ? 'Attaching…'
+                      : `Attach selected (${selectedCollections.length})`}
+                  </button>
+                </>
+              )}
+            </div>
+          </section>
+
           <section className="ws-card">
             <div className="ws-card-head">
               <h2>Project documents</h2>

@@ -49,6 +49,8 @@ interface UseChatOptions {
   responseLength?: ResponseLength;
   webSearch?: WebSearchRequestOptions;
   projectId?: string | null;
+  contextScope?: 'auto' | 'project' | 'collection' | 'global';
+  collectionId?: string | null;
   useMemory?: boolean;
   onExchange?: (
     messages: ChatMessage[],
@@ -66,6 +68,8 @@ export function useChat({
   responseLength = 'standard',
   webSearch,
   projectId = null,
+  contextScope = 'auto',
+  collectionId = null,
   useMemory = true,
   onExchange,
 }: UseChatOptions) {
@@ -149,6 +153,8 @@ export function useChat({
       let finalSources: SourceRef[] | undefined;
       let finalWebSources: WebSource[] | undefined;
       let finalWebSearch: WebSearchSummary | null | undefined;
+      let finalRetrievalScope: string | undefined;
+      let finalRetrievalMetadata: Record<string, unknown> | null | undefined;
       let finalIncomplete = false;
       let finalCompletionStatus: string | undefined;
       let finalFinishReason: string | null | undefined;
@@ -502,6 +508,8 @@ export function useChat({
             token,
             documentIds,
             projectId,
+            contextScope,
+            collectionId,
             useMemory,
             allowFallback,
             responseMode,
@@ -538,6 +546,16 @@ export function useChat({
                 appendWarning(
                   meta.context.notice ||
                     `Earlier messages were omitted to fit the model context (${meta.context.dropped} messages). The current message was not changed.`,
+                );
+              }
+              if (meta.retrieval_scope && runRef.current === runId) {
+                finalRetrievalScope = meta.retrieval_scope;
+                setMessages((current) =>
+                  current.map((message) =>
+                    message.id === assistantId
+                      ? { ...message, retrievalScope: meta.retrieval_scope }
+                      : message,
+                  ),
                 );
               }
               if (meta.web_search && runRef.current === runId) {
@@ -588,12 +606,21 @@ export function useChat({
                 );
               }
             },
-            onSources: (sources) => {
+            onSources: (sources, _retrieval, metadata, scope) => {
               finalSources = sources.length ? sources : undefined;
+              finalRetrievalMetadata = metadata && Object.keys(metadata).length ? metadata : null;
+              if (scope) finalRetrievalScope = scope;
               if (runRef.current === runId) {
                 setMessages((current) =>
                   current.map((message) =>
-                    message.id === assistantId ? { ...message, sources: finalSources } : message,
+                    message.id === assistantId
+                      ? {
+                          ...message,
+                          sources: finalSources,
+                          retrievalMetadata: finalRetrievalMetadata,
+                          retrievalScope: finalRetrievalScope,
+                        }
+                      : message,
                   ),
                 );
               }
@@ -647,6 +674,8 @@ export function useChat({
                         providerModel: data.provider_model || message.providerModel,
                         durationMs: data.duration_ms,
                         sources: finalSources,
+                        retrievalMetadata: finalRetrievalMetadata,
+                        retrievalScope: finalRetrievalScope,
                         webSources: finalWebSources,
                         webSearch: finalWebSearch ?? null,
                         researchStage: finalWebSearch ? 'completed' : message.researchStage,
@@ -688,6 +717,8 @@ export function useChat({
             model: finalModel,
             provider: finalProvider,
             sources: finalSources,
+            retrievalMetadata: finalRetrievalMetadata,
+            retrievalScope: finalRetrievalScope,
             webSources: finalWebSources,
             webSearch: finalWebSearch ?? null,
             incomplete: finalIncomplete,
@@ -705,6 +736,8 @@ export function useChat({
     [
       allowFallback,
       appendWarning,
+      collectionId,
+      contextScope,
       conversationId,
       model,
       projectId,

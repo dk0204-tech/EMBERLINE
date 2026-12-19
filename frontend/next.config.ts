@@ -1,4 +1,5 @@
 import type { NextConfig } from 'next';
+import { resolveApiOrigin } from './lib/api-base-url';
 
 const isDev = process.env.NODE_ENV !== 'production';
 
@@ -12,7 +13,9 @@ function originOf(value: string | undefined): string | null {
   }
 }
 
-const apiOrigin = originOf(process.env.NEXT_PUBLIC_API_BASE_URL) || 'http://localhost:8000';
+// Resolve the API origin from the same rules as the client bundle so the two
+// never disagree. Production defaults to the Render backend.
+const apiOrigin = resolveApiOrigin(process.env);
 const supabaseOrigin = originOf(process.env.NEXT_PUBLIC_SUPABASE_URL);
 
 // The optional browser-local model downloads from the Hugging Face hub and

@@ -1,4 +1,7 @@
-from pydantic import BaseModel, Field, field_validator
+from datetime import date
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.providers.base import ChatTurn
 
@@ -12,7 +15,20 @@ class ChatRequest(BaseModel):
     custom_instructions: str | None = Field(default=None, max_length=2000)
     request_id: str | None = Field(default=None, max_length=80)
     document_ids: list[str] = Field(default_factory=list, max_length=20)
+    project_id: str | None = Field(default=None, max_length=64)
+    use_memory: bool = True
     allow_fallback: bool = False
+    response_mode: Literal["fast", "balanced", "deep"] = "balanced"
+    response_length: Literal["concise", "standard", "detailed"] = "standard"
+    # Phase 11.3 live web intelligence. The server decides the effective mode
+    # and checks provider configuration; a manual toggle is always respected
+    # when web search is available.
+    web_search: bool = False
+    web_search_mode: Literal["off", "manual", "automatic"] | None = None
+    web_search_freshness: Literal["any", "day", "week", "month", "year", "custom"] = "any"
+    web_search_depth: Literal["quick", "standard", "deep"] = "standard"
+    web_search_start_date: str | None = Field(default=None, max_length=10)
+    web_search_end_date: str | None = Field(default=None, max_length=10)
 
     @field_validator("messages")
     @classmethod
@@ -23,7 +39,7 @@ class ChatRequest(BaseModel):
             raise ValueError("The message is empty.")
         return value
 
-    @field_validator("conversation_id", "request_id")
+    @field_validator("conversation_id", "request_id", "project_id")
     @classmethod
     def no_control_chars(cls, value: str | None) -> str | None:
         if value is not None and any(ord(c) < 32 for c in value):
@@ -38,6 +54,83 @@ class ChatRequest(BaseModel):
                 raise ValueError("A document identifier is not valid.")
         return value
 
+    @field_validator("web_search_start_date", "web_search_end_date")
+    @classmethod
+    def valid_web_date(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        try:
+            date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("Web search dates must use YYYY-MM-DD.") from exc
+        return value
+
+    @model_validator(mode="after")
+    def valid_web_range(self) -> "ChatRequest":
+        if self.web_search_freshness == "custom":
+            if not (self.web_search_start_date and self.web_search_end_date):
+                raise ValueError("A custom web freshness range needs both start and end dates.")
+            if self.web_search_start_date > self.web_search_end_date:
+                raise ValueError("The web search start date must not be after the end date.")
+        return self
+
+
+class WebContextRequest(BaseModel):
+    """Backend web-context retrieval for browser-local dk_delta.
+
+    This endpoint never generates an answer with a hosted model. It returns
+    real retrieved evidence text that the browser-local model consumes.
+    """
+
+    query: str = Field(min_length=1, max_length=4000)
+    mode: Literal["manual", "automatic"] = "manual"
+    freshness: Literal["any", "day", "week", "month", "year", "custom"] = "any"
+    depth: Literal["quick", "standard", "deep"] = "standard"
+    start_date: str | None = Field(default=None, max_length=10)
+    end_date: str | None = Field(default=None, max_length=10)
+    request_id: str | None = Field(default=None, max_length=80)
+
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def valid_date(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return None
+        try:
+            date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("Web search dates must use YYYY-MM-DD.") from exc
+        return value
+
+    @model_validator(mode="after")
+    def valid_range(self) -> "WebContextRequest":
+        if self.freshness == "custom":
+            if not (self.start_date and self.end_date):
+                raise ValueError("A custom freshness range needs both start and end dates.")
+            if self.start_date > self.end_date:
+                raise ValueError("The start date must not be after the end date.")
+        return self
+
 
 class StopRequest(BaseModel):
     request_id: str = Field(min_length=1, max_length=80)
+
+
+class WebContextResponse(BaseModel):
+    status: str
+    mode: str = "manual"
+    depth: str = "standard"
+    freshness: str = "any"
+    news: bool = False
+    provider: str = "tavily"
+    model: str = "dk_delta"
+    generation: str = "browser-local"
+    queries: list[str] = Field(default_factory=list)
+    sources: list[dict[str, object]] = Field(default_factory=list)
+    excluded_sources: list[dict[str, object]] = Field(default_factory=list)
+    context_text: str = ""
+    context_tokens: int = 0
+    context_chars: int = 0
+    usage: dict[str, object] = Field(default_factory=dict)
+    error_code: str | None = None
+    message: str | None = None
+    limitation: str | None = None

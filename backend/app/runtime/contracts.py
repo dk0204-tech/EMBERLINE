@@ -58,6 +58,14 @@ _CODE_CATEGORIES: dict[str, ErrorCategory] = {
     "validation_error": ErrorCategory.INVALID_REQUEST,
     "cancelled": ErrorCategory.CANCELLED,
     "client_disconnected": ErrorCategory.CANCELLED,
+    "web_search_not_configured": ErrorCategory.PROVIDER_UNAVAILABLE,
+    "web_search_auth_failed": ErrorCategory.AUTHENTICATION,
+    "web_search_rate_limited": ErrorCategory.RATE_LIMIT,
+    "web_search_quota_exhausted": ErrorCategory.RATE_LIMIT,
+    "web_search_timeout": ErrorCategory.TIMEOUT,
+    "web_search_unavailable": ErrorCategory.PROVIDER_UNAVAILABLE,
+    "web_search_invalid_response": ErrorCategory.INVALID_PROVIDER_RESPONSE,
+    "web_search_url_blocked": ErrorCategory.INVALID_REQUEST,
 }
 
 

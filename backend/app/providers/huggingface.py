@@ -19,14 +19,21 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 from dataclasses import dataclass, field
 
 import httpx
 
 from app.core.config import Settings
 from app.core.errors import ProviderError
-from app.providers.base import ChatProvider, ChatTurn, ModelCapabilities
+from app.providers.base import (
+    ChatProvider,
+    ChatTurn,
+    ModelCapabilities,
+    normalize_finish_reason,
+)
+from app.services.generation_profiles import GenerationProfile
 
 logger = logging.getLogger("emberline.provider.huggingface")
 
@@ -505,8 +512,12 @@ class HuggingFaceProvider(ChatProvider):
             "provider_error", "Hugging Face reported an error during generation.", 502
         )
 
-    async def stream_response(
-        self, turns: list[ChatTurn], model: str, system: str | None = None
+    async def _stream(
+        self,
+        turns: list[ChatTurn],
+        model: str,
+        system: str | None,
+        on_finish: Callable[[str], None] | None,
     ) -> AsyncIterator[str]:
         if not self.configured:
             raise ProviderError(
@@ -515,6 +526,7 @@ class HuggingFaceProvider(ChatProvider):
         client = await self._get_client()
         body = self._body(turns, model, system, stream=True)
         emitted = False
+        reported = False
         # The context manager closes the upstream response when the caller
         # closes this generator, which cancels the provider request.
         try:
@@ -541,10 +553,14 @@ class HuggingFaceProvider(ChatProvider):
                         if isinstance(delta, str) and delta:
                             emitted = True
                             yield delta
-                        if choice.get("finish_reason") == "content_filter":
+                        reason = normalize_finish_reason(choice.get("finish_reason"))
+                        if reason == "content_filter":
                             raise ProviderError(
                                 "content_filtered", "The model declined this request.", 400
                             )
+                        if reason and on_finish is not None and not reported:
+                            reported = True
+                            on_finish(reason)
         except httpx.TimeoutException as exc:
             raise ProviderError(
                 "hf_timeout", "Hugging Face did not answer in time.", 504
@@ -565,6 +581,28 @@ class HuggingFaceProvider(ChatProvider):
                 "Hugging Face returned no text. The request may have been filtered.",
                 502,
             )
+
+    async def stream_response(
+        self, turns: list[ChatTurn], model: str, system: str | None = None
+    ) -> AsyncIterator[str]:
+        async with aclosing(self._stream(turns, model, system, None)) as stream:
+            async for delta in stream:
+                yield delta
+
+    async def stream_chat(
+        self,
+        turns: list[ChatTurn],
+        model: str,
+        system: str | None = None,
+        *,
+        profile: GenerationProfile | None = None,
+        on_finish: Callable[[str], None] | None = None,
+    ) -> AsyncIterator[str]:
+        # Message output safety cap comes from the resolved profile; HF keeps
+        # its documented max_tokens field for compatibility.
+        async with aclosing(self._stream(turns, model, system, on_finish)) as stream:
+            async for delta in stream:
+                yield delta
 
     async def generate_response(
         self, turns: list[ChatTurn], model: str, system: str | None = None

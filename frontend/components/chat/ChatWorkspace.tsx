@@ -14,6 +14,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useChat } from '@/hooks/useChat';
 import { useSettings } from '@/hooks/useSettings';
 import { api } from '@/lib/api';
+import { phase11Api } from '@/lib/phase11-api';
 import {
   DK_DELTA_ID,
   DK_DELTA_MODEL_INFO,
@@ -62,6 +63,7 @@ import {
   type TaskId,
 } from '@/lib/orchestration';
 import { detectDeviceCapabilities, type DeviceCapabilities } from '@/lib/local-inference/device';
+import type { WebSearchRequestOptions } from '@/hooks/useChat';
 
 function mapRemoteMessages(
   messages: {
@@ -69,7 +71,21 @@ function mapRemoteMessages(
     role: string;
     content: string;
     model?: string | null;
-    attachments?: { mime?: string; url?: string; path?: string }[] | null;
+    attachments?: {
+      type?: string;
+      mime?: string;
+      url?: string;
+      path?: string;
+      id?: string;
+      title?: string;
+      domain?: string;
+      published_date?: string | null;
+      retrieved_at?: string | null;
+      description?: string;
+      relevance?: number | null;
+      used?: boolean;
+      excluded_reason?: string | null;
+    }[] | null;
     created_at?: string;
   }[],
 ): ChatMessageType[] {
@@ -79,8 +95,22 @@ function mapRemoteMessages(
     content: message.content,
     model: message.model ?? undefined,
     images: (message.attachments ?? [])
-      .filter((item) => item.url && item.mime)
+      .filter((item) => item.type !== 'web_source' && item.url && item.mime)
       .map((item) => ({ mime: item.mime as string, data: '', url: item.url, path: item.path })),
+    webSources: (message.attachments ?? [])
+      .filter((item) => item.type === 'web_source' && item.url)
+      .map((item) => ({
+        id: item.id ?? item.url ?? '',
+        title: item.title ?? item.domain ?? 'Source',
+        url: item.url as string,
+        domain: item.domain ?? '',
+        published_date: item.published_date ?? null,
+        retrieved_at: item.retrieved_at ?? null,
+        description: item.description ?? '',
+        relevance: item.relevance ?? null,
+        used: item.used ?? true,
+        excluded_reason: item.excluded_reason ?? null,
+      })),
     createdAt: message.created_at ? Date.parse(message.created_at) : Date.now(),
   }));
 }
@@ -99,7 +129,7 @@ function download(name: string, content: string, type: string) {
 
 export function ChatWorkspace() {
   const { user, token, enabled: authEnabled, signIn, signUp, signOut } = useAuth();
-  const { settings } = useSettings();
+  const { settings, update } = useSettings();
   const [config, setConfig] = useState<PublicConfig | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -117,7 +147,16 @@ export function ChatWorkspace() {
   const [authPassword, setAuthPassword] = useState('');
   const [authMessage, setAuthMessage] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
-  const [promptSeed, setPromptSeed] = useState<string | null>(null);
+  const [promptSeed, setPromptSeed] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const seed = new URLSearchParams(window.location.search).get('prompt');
+    return seed ? seed.slice(0, 8000) : null;
+  });
+  const [projectId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('project');
+  });
+  const [projectName, setProjectName] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
@@ -386,13 +425,59 @@ export function ChatWorkspace() {
     [activeId, loadRemoteList, model, refreshGuest, remoteHistory],
   );
 
+  const webSearchOptions = useMemo<WebSearchRequestOptions>(
+    () => ({
+      enabled: settings.webSearchEnabled,
+      mode: settings.webSearchMode,
+      freshness: settings.webSearchFreshness,
+      depth: settings.webSearchDepth,
+      startDate: settings.webSearchStartDate || null,
+      endDate: settings.webSearchEndDate || null,
+    }),
+    [
+      settings.webSearchEnabled,
+      settings.webSearchMode,
+      settings.webSearchFreshness,
+      settings.webSearchDepth,
+      settings.webSearchStartDate,
+      settings.webSearchEndDate,
+    ],
+  );
+
   const chat = useChat({
     model,
     conversationId: activeId,
     token,
     allowFallback: settings.allowFallback,
+    responseMode: settings.responseMode,
+    responseLength: settings.responseLength,
+    webSearch: webSearchOptions,
+    projectId,
+    useMemory: true,
     onExchange: handleExchange,
   });
+
+  useEffect(() => {
+    if (!projectId || !token) return;
+    let active = true;
+    phase11Api
+      .project(projectId, token)
+      .then((project) => {
+        if (!active) return;
+        setProjectName(project.name);
+        if (project.preferred_model && !userManuallyChoseModel) {
+          setModel((current) =>
+            current === project.preferred_model || !models.some((item) => item.id === project.preferred_model)
+              ? current
+              : project.preferred_model,
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [projectId, token, models, userManuallyChoseModel]);
 
   const handleSend = useCallback(
     (text: string, images?: { mime: string; data: string; url?: string; path?: string }[]) => {
@@ -702,6 +787,20 @@ export function ChatWorkspace() {
 
   const activeModel = modelOptions.find((item) => item.id === model);
   const lastAssistantId = [...chat.messages].reverse().find((message) => message.role === 'assistant')?.id;
+  const localTaskUnsuitable = Boolean(
+    localMode &&
+      [
+        'reasoning',
+        'mathematics',
+        'coding',
+        'summarisation',
+        'research',
+        'document-qa',
+        'document-summary',
+        'data-analysis',
+        'long-form-writing',
+      ].includes(orchestrationTask),
+  );
 
   return (
     <div className="app-shell">
@@ -737,6 +836,15 @@ export function ChatWorkspace() {
               <Menu size={17} />
             </button>
             <span className="chat-title">{currentTitle}</span>
+            {projectId && token ? (
+              <Link
+                href={`/projects/${projectId}`}
+                className="hidden rounded-full border border-[var(--hairline)] px-2 py-0.5 text-[0.58rem] uppercase tracking-[0.12em] text-[var(--apricot)] sm:inline"
+                title="Project context is active for this conversation"
+              >
+                Project · {projectName || 'loading'}
+              </Link>
+            ) : null}
             {loadingConversation ? <span className="spinner" aria-label="Loading conversation" /> : null}
             {!remoteHistory ? (
               <span className="hidden rounded-full border border-[var(--hairline-soft)] px-2 py-0.5 text-[0.58rem] uppercase tracking-[0.12em] text-[var(--faint)] sm:inline">
@@ -813,6 +921,17 @@ export function ChatWorkspace() {
             role="status"
           >
             {localNotice}
+          </div>
+        ) : null}
+        {localTaskUnsuitable ? (
+          <div
+            className="border-b border-[var(--hairline-soft)] px-4 py-2 text-center text-[0.7rem] text-[var(--muted)]"
+            role="status"
+          >
+            dk_delta is a lightweight local model with about 4K context and 256 output tokens.
+            It is not recommended for this task. Hosted models such as dk_beta or dk_alpha may
+            suit it better. Your manual model selection is kept and nothing is switched
+            automatically.
           </div>
         ) : null}
 
@@ -906,6 +1025,37 @@ export function ChatWorkspace() {
             localState={chat.local}
             draft={promptSeed}
             onDraftUsed={() => setPromptSeed(null)}
+            responseMode={settings.responseMode}
+            responseLength={settings.responseLength}
+            onResponseModeChange={(mode) => update({ responseMode: mode })}
+            onResponseLengthChange={(length) => update({ responseLength: length })}
+            webSearch={{
+              available: Boolean(config?.web_search?.available),
+              configured: Boolean(config?.web_search?.configured),
+              enabled: settings.webSearchEnabled,
+              mode: settings.webSearchMode,
+              freshness: settings.webSearchFreshness,
+              depth: settings.webSearchDepth,
+              startDate: settings.webSearchStartDate,
+              endDate: settings.webSearchEndDate,
+              onToggle: (enabled) =>
+                update({
+                  webSearchEnabled: enabled,
+                  ...(enabled && settings.webSearchMode === 'off'
+                    ? { webSearchMode: 'manual' as const }
+                    : {}),
+                }),
+              onModeChange: (mode) =>
+                update({
+                  webSearchMode: mode,
+                  ...(mode === 'off' ? { webSearchEnabled: false } : {}),
+                }),
+              onFreshnessChange: (freshness) => update({ webSearchFreshness: freshness }),
+              onDepthChange: (depth) => update({ webSearchDepth: depth }),
+              onStartDateChange: (value) => update({ webSearchStartDate: value }),
+              onEndDateChange: (value) => update({ webSearchEndDate: value }),
+            }}
+            history={chat.messages}
             voice={{
               enabled: Boolean(transcriptionModel),
               modelLabel: transcriptionModel?.label ?? null,

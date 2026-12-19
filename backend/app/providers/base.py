@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from app.services.generation_profiles import GenerationProfile
 
 from pydantic import BaseModel, Field
 
@@ -125,6 +128,30 @@ class ModelInfo:
         return payload
 
 
+FINISH_REASON_MAP = {
+    "stop": "stop",
+    "end_turn": "stop",
+    "length": "length",
+    "max_tokens": "length",
+    "max_output_tokens": "length",
+    "tool_calls": "tool_calls",
+    "content_filter": "content_filter",
+    "safety": "content_filter",
+    "prohibited_content": "content_filter",
+    "blocklist": "content_filter",
+    "recitation": "content_filter",
+    "language": "content_filter",
+    "other": "other",
+}
+
+
+def normalize_finish_reason(reason: object) -> str | None:
+    if not isinstance(reason, str) or not reason.strip():
+        return None
+    value = reason.strip().lower()
+    return FINISH_REASON_MAP.get(value, value[:40])
+
+
 @dataclass
 class StreamResult:
     text: str = ""
@@ -148,6 +175,25 @@ class ChatProvider(ABC):
         (``aclose``) must close that response and cancel the provider request.
         """
         raise NotImplementedError
+
+    async def stream_chat(
+        self,
+        turns: list[ChatTurn],
+        model: str,
+        system: str | None = None,
+        *,
+        profile: "GenerationProfile | None" = None,
+        on_finish: Callable[[str], None] | None = None,
+    ) -> AsyncIterator[str]:
+        """Stream text and report a provider finish reason when available.
+
+        The default keeps older providers and test fakes compatible. Providers
+        that expose finish reasons override this method to report them.
+        """
+        async for delta in self.stream_response(turns, model, system):
+            yield delta
+        if on_finish is not None:
+            on_finish("stop")
 
     async def generate_response(
         self, turns: list[ChatTurn], model: str, system: str | None = None

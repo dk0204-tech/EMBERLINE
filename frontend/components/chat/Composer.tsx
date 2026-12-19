@@ -1,18 +1,43 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, FileText, ImagePlus, Mic, Paperclip, Square, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, FileText, Globe, ImagePlus, Mic, Paperclip, Square, X } from 'lucide-react';
 import GlassSurface from '@/components/ai/GlassSurface';
 import { AudioRecorder } from '@/components/audio/AudioRecorder';
-import { prepareImage } from '@/lib/image';
-import { modelOptionLabel, modelSummary } from '@/lib/models';
+import { MAX_CHAT_IMAGES, prepareImage } from '@/lib/image';
+import { formatContext, modelOptionLabel, modelSummary } from '@/lib/models';
 import { displayModelName } from '@/lib/model-identity';
 import {
+  LENGTH_LABELS,
+  MODE_LABELS,
+  estimateContextUsage,
+  estimateTextTokens,
+  generationControlsFor,
+} from '@/lib/context-budget';
+import {
   LOCAL_MODEL_ATTACHMENT_NOTICE,
+  LOCAL_MODEL_LIMITS,
+  LOCAL_MODEL_LIMITS_NOTICE,
   describeLocalState,
 } from '@/lib/local-inference/model-config';
 import type { LocalState } from '@/lib/local-inference/types';
-import type { DocumentSummary, ImageAttachment, ModelInfo } from '@/lib/types';
+import {
+  WEB_SEARCH_DEPTH_LABELS,
+  WEB_SEARCH_FRESHNESS_LABELS,
+  WEB_SEARCH_MODE_LABELS,
+  webSearchControlStatus,
+} from '@/lib/web-search';
+import type {
+  ChatMessage,
+  DocumentSummary,
+  ImageAttachment,
+  ModelInfo,
+  ResponseLength,
+  ResponseMode,
+  WebSearchDepth,
+  WebSearchFreshness,
+  WebSearchMode,
+} from '@/lib/types';
 
 const MAX_CHARS = 8000;
 
@@ -32,6 +57,12 @@ export function Composer({
   localMode,
   localState,
   voice,
+  responseMode,
+  responseLength,
+  onResponseModeChange,
+  onResponseLengthChange,
+  webSearch,
+  history,
 }: {
   onSend: (text: string, images?: ImageAttachment[]) => void;
   onStop: () => void;
@@ -47,6 +78,27 @@ export function Composer({
   onRemoveDocument: (id: string) => void;
   localMode?: boolean;
   localState?: LocalState | null;
+  responseMode: ResponseMode;
+  responseLength: ResponseLength;
+  onResponseModeChange: (mode: ResponseMode) => void;
+  onResponseLengthChange: (length: ResponseLength) => void;
+  webSearch?: {
+    available: boolean;
+    configured: boolean;
+    enabled: boolean;
+    mode: WebSearchMode;
+    freshness: WebSearchFreshness;
+    depth: WebSearchDepth;
+    startDate?: string;
+    endDate?: string;
+    onToggle: (enabled: boolean) => void;
+    onModeChange: (mode: WebSearchMode) => void;
+    onFreshnessChange: (freshness: WebSearchFreshness) => void;
+    onDepthChange: (depth: WebSearchDepth) => void;
+    onStartDateChange?: (value: string) => void;
+    onEndDateChange?: (value: string) => void;
+  };
+  history?: Pick<ChatMessage, 'role' | 'content' | 'images'>[];
   voice?: {
     enabled: boolean;
     modelLabel: string | null;
@@ -66,6 +118,36 @@ export function Composer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const selectedModel = models.find((item) => item.id === model) ?? null;
   const visionModel = models.find((item) => item.vision) ?? null;
+  const controls = generationControlsFor(selectedModel);
+  const activeMode = controls.supportedModes.includes(responseMode)
+    ? responseMode
+    : controls.defaultMode;
+  const activeLength = controls.supportedLengths.includes(responseLength)
+    ? responseLength
+    : controls.defaultLength;
+  const contextUsage = estimateContextUsage({
+    messages: history ?? [],
+    draft: value,
+    model: selectedModel,
+    responseLength: activeLength,
+  });
+  const latestContent = [...(history ?? []), { content: value }]
+    .reverse()
+    .find((item) => (item.content ?? '').trim())?.content ?? '';
+  const localCurrentTooLarge = Boolean(
+    localMode && latestContent.trim().length > LOCAL_MODEL_LIMITS.maxContextCharacters,
+  );
+  const localTokenTooLarge = Boolean(
+    localMode &&
+      estimateTextTokens(latestContent.trim()) + LOCAL_MODEL_LIMITS.maxNewTokens + 512 >
+        LOCAL_MODEL_LIMITS.contextWindow,
+  );
+  const localBudgetExceeded = Boolean(
+    localMode &&
+      !localCurrentTooLarge &&
+      !localTokenTooLarge &&
+      contextUsage.localCharacterCount > contextUsage.localCharacterLimit,
+  );
 
   useEffect(() => {
     if (!draft) return;
@@ -79,6 +161,7 @@ export function Composer({
   const submit = () => {
     if (streaming || disabled) return;
     if (!value.trim() && images.length === 0) return;
+    if (localMode && (localCurrentTooLarge || localTokenTooLarge)) return;
     if (localMode && images.length > 0) {
       setImageError(LOCAL_MODEL_ATTACHMENT_NOTICE);
       return;
@@ -106,12 +189,21 @@ export function Composer({
       if (fileRef.current) fileRef.current.value = '';
       return;
     }
+    if (images.length >= MAX_CHAT_IMAGES) {
+      setImageError(`You can attach at most ${MAX_CHAT_IMAGES} images per message.`);
+      if (fileRef.current) fileRef.current.value = '';
+      return;
+    }
     setBusyAttachment(true);
     setImageError(null);
     setVisionNotice(null);
     try {
       const prepared = await prepareImage(file);
-      setImages((current) => [...current.slice(0, 3), { mime: prepared.mime, data: prepared.data }]);
+      setImages((current) =>
+        current.length >= MAX_CHAT_IMAGES
+          ? current
+          : [...current, { mime: prepared.mime, data: prepared.data }],
+      );
       const active = models.find((item) => item.id === model);
       if (visionModel && !active?.vision) {
         // Show the incompatibility and an explicit switch action instead of
@@ -237,6 +329,184 @@ export function Composer({
               }}
             />
 
+            <div className="flex flex-wrap items-center gap-2 px-3 pb-1 text-[0.65rem] text-[var(--muted)]">
+              {selectedModel && !localMode && controls.supportedModes.length > 1 ? (
+                <label className="inline-flex items-center gap-1">
+                  <span>Mode</span>
+                  <select
+                    className="model-select !py-0.5 !text-[0.65rem]"
+                    value={activeMode}
+                    onChange={(event) => onResponseModeChange(event.target.value as ResponseMode)}
+                    aria-label="Response mode"
+                    disabled={streaming}
+                  >
+                    {controls.supportedModes.map((mode) => (
+                      <option key={mode} value={mode}>
+                        {MODE_LABELS[mode]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {selectedModel && !localMode && controls.supportedLengths.length > 1 ? (
+                <label className="inline-flex items-center gap-1">
+                  <span>Length</span>
+                  <select
+                    className="model-select !py-0.5 !text-[0.65rem]"
+                    value={activeLength}
+                    onChange={(event) =>
+                      onResponseLengthChange(event.target.value as ResponseLength)
+                    }
+                    aria-label="Response length"
+                    disabled={streaming}
+                  >
+                    {controls.supportedLengths.map((length) => (
+                      <option key={length} value={length}>
+                        {LENGTH_LABELS[length]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {localMode ? (
+                <span className="font-medium">Lightweight local model · fixed limits</span>
+              ) : null}
+            </div>
+
+            {webSearch ? (
+              <div className="px-3 pb-1" aria-label="Web search controls">
+                <div className="flex flex-wrap items-center gap-2 text-[0.65rem] text-[var(--muted)]">
+                  {(() => {
+                    const active =
+                      webSearch.mode === 'automatic' ||
+                      (webSearch.mode === 'manual' && webSearch.enabled);
+                    const unavailable = !webSearch.available || !webSearch.configured;
+                    return (
+                      <button
+                        type="button"
+                        className="btn-ghost inline-flex items-center gap-1 !px-2 !py-0.5 !text-[0.65rem]"
+                        data-active={active}
+                        aria-pressed={active}
+                        aria-label="Search the web"
+                        title={
+                          unavailable
+                            ? webSearchControlStatus(webSearch)
+                            : active
+                              ? 'Web search is on. Click to turn it off.'
+                              : 'Search the web for this request'
+                        }
+                        disabled={streaming || unavailable}
+                        onClick={() => {
+                          if (active) {
+                            webSearch.onToggle(false);
+                            webSearch.onModeChange('off');
+                          } else {
+                            webSearch.onToggle(true);
+                            webSearch.onModeChange('manual');
+                          }
+                        }}
+                      >
+                        <Globe size={12} />
+                        Search Web
+                        {active ? <span aria-hidden="true">· On</span> : null}
+                      </button>
+                    );
+                  })()}
+                  <label className="inline-flex items-center gap-1">
+                    <span>Web</span>
+                    <select
+                      className="model-select !py-0.5 !text-[0.65rem]"
+                      value={webSearch.mode}
+                      onChange={(event) =>
+                        webSearch.onModeChange(event.target.value as WebSearchMode)
+                      }
+                      aria-label="Web search mode"
+                      disabled={streaming || !webSearch.available || !webSearch.configured}
+                    >
+                      {(Object.keys(WEB_SEARCH_MODE_LABELS) as WebSearchMode[]).map((mode) => (
+                        <option key={mode} value={mode}>
+                          {WEB_SEARCH_MODE_LABELS[mode]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {webSearch.mode !== 'off' ? (
+                    <>
+                      <label className="inline-flex items-center gap-1">
+                        <span>Freshness</span>
+                        <select
+                          className="model-select !py-0.5 !text-[0.65rem]"
+                          value={webSearch.freshness}
+                          onChange={(event) =>
+                            webSearch.onFreshnessChange(event.target.value as WebSearchFreshness)
+                          }
+                          aria-label="Web freshness"
+                          disabled={streaming || !webSearch.available || !webSearch.configured}
+                        >
+                          {(Object.keys(WEB_SEARCH_FRESHNESS_LABELS) as WebSearchFreshness[]).map(
+                            (freshness) => (
+                              <option key={freshness} value={freshness}>
+                                {WEB_SEARCH_FRESHNESS_LABELS[freshness]}
+                              </option>
+                            ),
+                          )}
+                        </select>
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <span>Depth</span>
+                        <select
+                          className="model-select !py-0.5 !text-[0.65rem]"
+                          value={webSearch.depth}
+                          onChange={(event) =>
+                            webSearch.onDepthChange(event.target.value as WebSearchDepth)
+                          }
+                          aria-label="Web search depth"
+                          disabled={streaming || !webSearch.available || !webSearch.configured}
+                        >
+                          {(Object.keys(WEB_SEARCH_DEPTH_LABELS) as WebSearchDepth[]).map((depth) => (
+                            <option key={depth} value={depth}>
+                              {WEB_SEARCH_DEPTH_LABELS[depth]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  ) : null}
+                  {webSearch.mode !== 'off' && webSearch.freshness === 'custom' ? (
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      <label className="inline-flex items-center gap-1">
+                        <span>From</span>
+                        <input
+                          type="date"
+                          className="input !w-auto !px-1.5 !py-0.5 !text-[0.65rem]"
+                          value={webSearch.startDate ?? ''}
+                          max={webSearch.endDate || undefined}
+                          onChange={(event) => webSearch.onStartDateChange?.(event.target.value)}
+                          aria-label="Web search start date"
+                          disabled={streaming || !webSearch.available || !webSearch.configured}
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1">
+                        <span>To</span>
+                        <input
+                          type="date"
+                          className="input !w-auto !px-1.5 !py-0.5 !text-[0.65rem]"
+                          value={webSearch.endDate ?? ''}
+                          min={webSearch.startDate || undefined}
+                          onChange={(event) => webSearch.onEndDateChange?.(event.target.value)}
+                          aria-label="Web search end date"
+                          disabled={streaming || !webSearch.available || !webSearch.configured}
+                        />
+                      </label>
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-1 text-[0.62rem] leading-relaxed text-[var(--faint)]" role="status">
+                  {webSearchControlStatus(webSearch)}
+                </p>
+              </div>
+            ) : null}
+
             <div className="composer-tools">
               <input
                 ref={fileRef}
@@ -350,7 +620,12 @@ export function Composer({
                   type="button"
                   className="send-btn"
                   onClick={submit}
-                  disabled={disabled || (!value.trim() && images.length === 0)}
+                  disabled={
+                    disabled ||
+                    localCurrentTooLarge ||
+                    localTokenTooLarge ||
+                    (!value.trim() && images.length === 0)
+                  }
                   aria-label="Send message"
                 >
                   <ArrowUp size={16} />
@@ -393,6 +668,43 @@ export function Composer({
             here for review and is never sent to a text-only model as audio.
           </p>
         </div>
+      ) : null}
+      {selectedModel ? (
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-center text-[0.63rem] leading-relaxed text-[var(--faint)]">
+          <span>
+            Context estimate: ~{contextUsage.estimatedInputTokens.toLocaleString()} input /{' '}
+            {contextUsage.contextWindow.toLocaleString()} tokens · available response budget{' '}
+            {contextUsage.responseBudgetTokens.toLocaleString()} tokens · room left ~
+            {contextUsage.inputRoomTokens.toLocaleString()}
+          </span>
+          <span>
+            {displayModelName(selectedModel.id)} · {selectedModel.provider} ·{' '}
+            {selectedModel.underlying_model || selectedModel.remote_id || selectedModel.provider} ·{' '}
+            {formatContext(selectedModel.context_window) ?? 'context unknown'} · max output{' '}
+            {selectedModel.max_output_tokens.toLocaleString()}
+          </span>
+        </div>
+      ) : null}
+      {localMode ? (
+        <p className="composer-hint mx-auto mt-1 max-w-3xl text-center" role="note">
+          {LOCAL_MODEL_LIMITS_NOTICE}
+        </p>
+      ) : null}
+      {localCurrentTooLarge || localTokenTooLarge ? (
+        <p className="composer-hint mx-auto mt-1 max-w-3xl text-center !text-[#f0b4a6]" role="alert">
+          This input is too large for dk_delta. The lightweight local model supports up to{' '}
+          {LOCAL_MODEL_LIMITS.maxContextCharacters.toLocaleString()} input characters, about{' '}
+          {Math.round(LOCAL_MODEL_LIMITS.contextWindow / 1024)}K context and{' '}
+          {LOCAL_MODEL_LIMITS.maxNewTokens} output tokens. It was not truncated and is not sent.
+          Shorten it or select a hosted model such as dk_beta. Large material can be used in the
+          Document workspace with a hosted model.
+        </p>
+      ) : localBudgetExceeded ? (
+        <p className="composer-hint mx-auto mt-1 max-w-3xl text-center !text-[#f0b4a6]" role="alert">
+          The conversation exceeds dk_delta&apos;s {LOCAL_MODEL_LIMITS.maxContextCharacters.toLocaleString()}-character
+          input budget. Earlier complete messages may be omitted with a warning. The current message
+          is not truncated.
+        </p>
       ) : null}
       <div className="flex items-center justify-center gap-3">
         <p className="composer-hint">

@@ -1,0 +1,31 @@
+{
+  "run_name": "dk_delta-sft-candidate-v0",
+  "method": "qlora_sft",
+  "base_model": "Qwen/Qwen3-4B-Instruct-2507",
+  "base_revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+  "dataset_license_accepted": true,
+  "max_seq_length": 2048,
+  "load_in_4bit": true,
+  "quantization": "4bit",
+  "lora": {
+    "r": 16,
+    "alpha": 32,
+    "dropout": 0.0,
+    "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+  },
+  "training": {
+    "epochs": 1.0,
+    "batch_size": 1,
+    "gradient_accumulation_steps": 8,
+    "learning_rate": 0.0002,
+    "warmup_ratio": 0.03,
+    "weight_decay": 0.01,
+    "lr_scheduler_type": "cosine",
+    "logging_steps": 5,
+    "eval_steps": 50,
+    "save_steps": 100,
+    "gradient_checkpointing": true,
+    "seed": 42
+  },
+  "output_dir": "artifacts/dk_delta-sft-candidate-v0"
+}

@@ -16,6 +16,7 @@ from app.providers.huggingface import (
     HostedModelCatalog,
 )
 from app.providers.xai import XAIProvider
+from app.services.generation_profiles import generation_metadata
 from app.services.model_identity import (
     curated_identities_payload,
     feature_capabilities_payload,
@@ -256,6 +257,13 @@ class ModelRouter:
             payload["underlying_model"] = remote_id
             payload["configured"] = True
             provider_name = str(payload["provider"])
+            payload["generation"] = generation_metadata(
+                info.identity or info.id,
+                provider_name,
+                remote_id,
+                context_window=info.capabilities.context_window,
+                max_output_tokens=info.capabilities.max_output_tokens,
+            )
             provider_available = self._provider_available(provider_name)
             verification = self._verification_status(provider_name, info.id, remote_id)
             execution_status, unavailable_reason = self._execution_state(

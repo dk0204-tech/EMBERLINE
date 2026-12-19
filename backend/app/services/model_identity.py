@@ -51,20 +51,20 @@ KNOWN_HOSTED_PROFILES: dict[str, HostedModelProfile] = {
         vision=True,
         image_types=GEMINI_IMAGE_TYPES,
         context_window=1_048_576,
-        max_output_tokens=8_192,
+        max_output_tokens=65_536,
     ),
     "openai/gpt-oss-120b": HostedModelProfile(
         vision=False,
         image_types=(),
         context_window=131_072,
-        max_output_tokens=8_192,
+        max_output_tokens=65_536,
     ),
     # Groq marks Qwen 3.8 27B as a Preview model.
     "qwen/qwen3.8-27b": HostedModelProfile(
         vision=True,
         image_types=GROQ_IMAGE_TYPES,
         context_window=131_072,
-        max_output_tokens=8_192,
+        max_output_tokens=16_384,
         preview=True,
     ),
 }

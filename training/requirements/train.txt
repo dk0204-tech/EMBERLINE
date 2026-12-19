@@ -1,0 +1,24 @@
+# Candidate pins for an isolated external GPU training environment.
+# These are NOT installed in the production FastAPI backend and were not
+# installed or executed on the development laptop (no CUDA GPU).
+#
+# Compatibility basis checked 2026-12-16:
+# - Unsloth 2026.12.9 package metadata supports transformers >=4.52.4, <=5.18.0
+#   and trl >=0.18.2, <=1.20.0 (excluding 0.19.0).
+# - Unsloth's official Qwen3 (4B) Instruct notebook uses transformers 4.57.6
+#   and trl 0.22.2, which sit inside those ranges.
+# - torch / peft / datasets / accelerate / bitsandbytes pins are candidates
+#   from PyPI on 2026-12-16 and must be resolver-checked and smoke-tested on
+#   the target GPU host before training. Record the actual installed versions
+#   in the run manifest (training/artifacts/<run_id>/run.json).
+#
+# Install with a CUDA-enabled PyTorch wheel for the target GPU. Do not run
+# `pip install -r` blindly on a CPU-only laptop.
+unsloth==2026.12.9
+torch==2.7.0
+transformers==4.57.6
+trl==0.22.2
+peft==0.18.0
+datasets==3.6.0
+accelerate==1.9.0
+bitsandbytes==0.46.1

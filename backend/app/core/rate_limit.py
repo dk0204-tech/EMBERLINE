@@ -97,6 +97,10 @@ def _limit_for(kind: str, user_id: str | None) -> int:
         # Hub discovery is public metadata, but it still calls an external
         # service. Keep its own bucket instead of sharing chat's allowance.
         limit = min(limit, max(1, settings.hub_rate_limit_per_minute))
+    elif kind == "web_search":
+        # Live web research spends provider credits and outbound requests, so
+        # it has its own stricter bucket instead of sharing chat's allowance.
+        limit = min(limit, max(1, settings.web_search_rate_limit_per_minute))
     return limit
 
 

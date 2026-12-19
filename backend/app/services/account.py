@@ -12,11 +12,21 @@ import logging
 from datetime import datetime, timezone
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
-from app.database.models import Conversation, DeletionJob, GeneratedImage, Message, Profile
+from app.database.models import (
+    Conversation,
+    DeletionJob,
+    GeneratedImage,
+    Message,
+    Profile,
+    Workflow,
+    WorkflowRun,
+    WorkflowRunStep,
+    WorkflowStep,
+)
 from app.database.session import persistence_available, session_scope
 from app.storage.supabase import SupabaseStorage
 
@@ -128,6 +138,20 @@ async def process_job(
         async with session_scope() as session:
             profile = await session.get(Profile, user_id)
             if profile is not None:
+                # Explicit workflow cleanup so account deletion removes all
+                # inputs, step outputs and runs even when DB cascades are off.
+                run_ids = select(WorkflowRun.id).where(WorkflowRun.user_id == user_id)
+                workflow_ids = select(Workflow.id).where(Workflow.user_id == user_id)
+                await session.execute(
+                    delete(WorkflowRunStep).where(WorkflowRunStep.run_id.in_(run_ids))
+                )
+                await session.execute(
+                    delete(WorkflowRun).where(WorkflowRun.user_id == user_id)
+                )
+                await session.execute(
+                    delete(WorkflowStep).where(WorkflowStep.workflow_id.in_(workflow_ids))
+                )
+                await session.execute(delete(Workflow).where(Workflow.user_id == user_id))
                 await session.delete(profile)
                 await session.commit()
     except Exception:  # noqa: BLE001

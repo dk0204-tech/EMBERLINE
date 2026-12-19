@@ -22,17 +22,28 @@ import type {
 import type {
   ApiErrorBody,
   ChatMessage,
+  ContextMetadata,
   ConversationSummary,
+  DocumentCoverage,
   DocumentIngestResult,
   DocumentSearchResult,
   DocumentSummary,
+  GenerationMetadata,
   RemoteConversationDetail,
   GeneratedImage,
   ModelsResponse,
   OcrResult,
   ProviderStatus,
   PublicConfig,
+  ResponseLength,
+  ResponseMode,
   SourceRef,
+  WebContextResponse,
+  WebSearchDepth,
+  WebSearchFreshness,
+  WebSearchMode,
+  WebSearchSummary,
+  WebSource,
 } from './types';
 
 export const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000').replace(
@@ -52,7 +63,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit & { token?: string | null }): Promise<T> {
+export async function apiRequest<T>(path: string, init?: RequestInit & { token?: string | null }): Promise<T> {
   const { token, headers, ...rest } = init ?? {};
   let response: Response;
   try {
@@ -85,6 +96,8 @@ async function request<T>(path: string, init?: RequestInit & { token?: string | 
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
+
+const request = apiRequest;
 
 export const api = {
   publicConfig: () => request<PublicConfig>('/api/v1/config/public'),
@@ -202,6 +215,26 @@ export const api = {
       body: JSON.stringify({ request_id: requestId }),
       token,
     }),
+  webContext: (
+    payload: {
+      query: string;
+      mode: 'manual' | 'automatic';
+      freshness?: WebSearchFreshness;
+      depth?: WebSearchDepth;
+      start_date?: string | null;
+      end_date?: string | null;
+      request_id?: string;
+    },
+    token?: string | null,
+    signal?: AbortSignal,
+  ) =>
+    request<WebContextResponse>('/api/v1/chat/web-context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      token,
+      signal,
+    }),
   audioModels: (task?: 'transcription' | 'speech', preference = 'balanced', cost = 'balanced') => {
     const params = new URLSearchParams();
     if (task) params.set('task', task);
@@ -301,7 +334,12 @@ export interface StreamHandlers {
     output_modality?: string;
     resolution_source?: string;
     plan?: string[];
-    context?: { truncated: boolean; dropped: number; estimated_tokens: number };
+    context?: ContextMetadata;
+    generation?: GenerationMetadata;
+    document_coverage?: DocumentCoverage;
+    response_mode?: string;
+    response_length?: string;
+    web_search?: WebSearchSummary | null;
   }) => void;
   onDelta: (text: string) => void;
   onDone: (data: {
@@ -315,11 +353,21 @@ export interface StreamHandlers {
     duration_ms?: number;
     retry_status?: string;
     cancellation_status?: string;
+    completion_status?: string;
+    finish_reason?: string | null;
+    incomplete?: boolean;
+    output_truncated?: boolean;
+    response_mode?: string;
+    response_length?: string;
+    web_search?: WebSearchSummary | null;
+    confidentiality?: string;
   }) => void;
   onError: (error: ApiError) => void;
   onWarning?: (message: string) => void;
   onProvider?: (provider: { provider: string; model: string }) => void;
   onSources?: (sources: SourceRef[], retrieval: string) => void;
+  onResearch?: (data: { stage: string; [key: string]: unknown }) => void;
+  onWebSources?: (sources: WebSource[], webSearch: WebSearchSummary | null) => void;
 }
 
 interface StreamOptions {
@@ -329,7 +377,17 @@ interface StreamOptions {
   requestId: string;
   token?: string | null;
   documentIds?: string[];
+  projectId?: string | null;
+  useMemory?: boolean;
   allowFallback?: boolean;
+  responseMode?: ResponseMode;
+  responseLength?: ResponseLength;
+  webSearch?: boolean;
+  webSearchMode?: WebSearchMode | null;
+  webSearchFreshness?: WebSearchFreshness;
+  webSearchDepth?: WebSearchDepth;
+  webSearchStartDate?: string | null;
+  webSearchEndDate?: string | null;
   signal?: AbortSignal;
 }
 
@@ -375,7 +433,17 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
         conversation_id: options.conversationId,
         request_id: options.requestId,
         document_ids: options.documentIds ?? [],
+        project_id: options.projectId ?? null,
+        use_memory: options.useMemory ?? true,
         allow_fallback: options.allowFallback ?? false,
+        response_mode: options.responseMode ?? 'balanced',
+        response_length: options.responseLength ?? 'standard',
+        web_search: options.webSearch ?? false,
+        web_search_mode: options.webSearchMode ?? null,
+        web_search_freshness: options.webSearchFreshness ?? 'any',
+        web_search_depth: options.webSearchDepth ?? 'standard',
+        web_search_start_date: options.webSearchStartDate ?? null,
+        web_search_end_date: options.webSearchEndDate ?? null,
       }),
       signal: options.signal,
     });
@@ -427,6 +495,13 @@ export async function streamChat(options: StreamOptions, handlers: StreamHandler
         else if (event === 'provider') handlers.onProvider?.(data as never);
         else if (event === 'sources')
           handlers.onSources?.((data.sources as SourceRef[]) ?? [], String(data.retrieval ?? ''));
+        else if (event === 'research')
+          handlers.onResearch?.(data as { stage: string; [key: string]: unknown });
+        else if (event === 'web_sources')
+          handlers.onWebSources?.(
+            (data.sources as WebSource[]) ?? [],
+            (data.web_search as WebSearchSummary) ?? null,
+          );
         else if (event === 'error') {
           handlers.onError(
             new ApiError(String(data.message ?? 'The assistant failed.'), String(data.code ?? 'stream_error')),

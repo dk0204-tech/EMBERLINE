@@ -4,6 +4,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import type { ReactNode } from 'react';
 import type { BallPreset } from '@/components/ai/CrystalizedBall';
 import { SETTINGS_KEY } from '@/lib/guest-store';
+import type {
+  ResponseLength,
+  ResponseMode,
+  WebSearchDepth,
+  WebSearchFreshness,
+  WebSearchMode,
+} from '@/lib/types';
 
 export type QualityChoice = 'auto' | 'high' | 'balanced' | 'low';
 export type ThemeMode = 'dark' | 'light';
@@ -47,6 +54,16 @@ export interface AppSettings {
   audioDefaultVoice: string;
   audioExecutionPreference: AudioExecutionPreference;
   audioCostPreference: AudioCostPreference;
+  /** Phase 10.4 generation controls. Manual selection always wins. */
+  responseMode: ResponseMode;
+  responseLength: ResponseLength;
+  /** Phase 11.3 live web search. Automatic mode is opt-in. */
+  webSearchMode: WebSearchMode;
+  webSearchEnabled: boolean;
+  webSearchFreshness: WebSearchFreshness;
+  webSearchDepth: WebSearchDepth;
+  webSearchStartDate: string;
+  webSearchEndDate: string;
 }
 
 const DEFAULTS: AppSettings = {
@@ -68,6 +85,14 @@ const DEFAULTS: AppSettings = {
   audioDefaultVoice: '',
   audioExecutionPreference: 'balanced',
   audioCostPreference: 'balanced',
+  responseMode: 'balanced',
+  responseLength: 'standard',
+  webSearchMode: 'manual',
+  webSearchEnabled: false,
+  webSearchFreshness: 'any',
+  webSearchDepth: 'standard',
+  webSearchStartDate: '',
+  webSearchEndDate: '',
 };
 
 interface SettingsContextValue {

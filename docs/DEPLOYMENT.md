@@ -1,6 +1,6 @@
 # Deployment guide
 
-This guide deploys Emberline with free-first services. Steps are ordered so each later step can verify the previous one. Commands assume a POSIX shell; on Windows use Git Bash.
+This guide deploys Emberline with free-first services. Steps are ordered so each later step can verify the previous one. Commands assume a POSIX shell; on Windows use Git Bash. Before releasing, complete `docs/RELEASE_CHECKLIST.md` and review `docs/PHASE11_VERIFICATION.md`; do not deploy or apply production migrations without explicit authorization.
 
 ## 0. What you need
 
@@ -20,13 +20,14 @@ This guide deploys Emberline with free-first services. Steps are ordered so each
    `postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`
    Set `DATABASE_URL` to this value. The backend converts `postgresql://` to `postgresql+asyncpg://`.
 4. In **Authentication → Providers**, keep Email enabled. For quick testing, turn off "Confirm email"; for a public deployment, keep confirmation on and configure the site URL.
-5. In **Authentication → URL Configuration**, set Site URL to your Vercel URL and add `https://<your-vercel-domain>/**` to redirect URLs.
+5. In **Authentication → URL Configuration**, set Site URL to your Vercel URL and add `https://<your-vercel-domain>/**` to redirect URLs. For Phase 11 auth flows, also allow `<site>/auth/callback` and `<site>/auth/confirm` and `<site>/reset-password` as redirect URLs. Email confirmation uses `/auth/confirm`.
+6. OAuth is optional. In **Authentication → Providers**, enable only the providers you configure, then set `NEXT_PUBLIC_AUTH_OAUTH_PROVIDERS=google` and/or `github` in Vercel. Leave it empty to hide OAuth buttons. No button appears for a provider that is not in that variable.
 
 ## 2. Apply the database migration
 
 1. Open **SQL Editor** in Supabase.
-2. Paste and run `supabase/migrations/0001_init.sql`, then `supabase/migrations/0002_phase2.sql`, then `0003_safety.sql`. Apply the additive feature migrations from `backend/migrations/` in order: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`.
-3. Check **Table Editor**: `profiles`, `conversations`, `messages`, `generated_images`, `user_preferences`, `usage_records`, `documents`, `document_chunks`, `rate_counters`, `audio_transcriptions` exist.
+2. Paste and run `supabase/migrations/0001_init.sql`, then `supabase/migrations/0002_phase2.sql`, then `0003_safety.sql`. Apply the additive feature migrations from `backend/migrations/` in order: `001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`, `004_phase11_workspace.sql`, `005_web_search_accounting.sql`. Migration 004 is additive, enables RLS on all Phase 11 tables, adds `conversations.project_id` with `ON DELETE SET NULL`, and uses a per-user unique index on `forge_experiments (user_id, run_id)`. Policies require the referenced parent row to belong to the same user. Migration 005 adds durable web-search accounting tables with RLS enabled and no anon/authenticated policies (default deny; only the backend owner/service role can use them). Run the `postgres-phase11` and `postgres-web-search-accounting` CI jobs or the matching `backend/tests/test_postgres_*.py` tests against a disposable PostgreSQL 16 database before production to verify Up/Down/Up and RLS.
+3. Check **Table Editor**: `profiles`, `conversations`, `messages`, `generated_images`, `user_preferences`, `usage_records`, `documents`, `document_chunks`, `rate_counters`, `audio_transcriptions`, plus Phase 11 tables `workspaces`, `projects`, `project_documents`, `memory_entries`, `saved_prompts`, `prompt_versions`, `workflows`, `workflow_steps`, `workflow_runs`, `workflow_run_steps`, `forge_datasets`, `forge_experiments`, `forge_evaluations`, `forge_artifacts` exist.
 4. Check **Storage**: create a **private** `generated-images` bucket if the migration did not, with the owner-only policies from `0002_phase2.sql`.
 5. Check **Authentication → Policies**: RLS is enabled on every table with owner-only policies.
 6. Verify `generated_images` has no base64 column; images are metadata plus a Storage path.
@@ -129,12 +130,24 @@ Audio reuses the existing provider keys; no separate audio key exists.
    | `SUPABASE_SERVICE_ROLE_KEY` | service role key (storage and account deletion) |
    | `SUPABASE_STORAGE_BUCKET` | `generated-images` |
    | `DATABASE_URL` | Supabase session pooler URI |
+   | `TAVILY_API_KEY` | optional; keep empty to disable live web search (never put in Vercel) |
+   | `WEB_SEARCH_ENABLED` | `false` until live Tavily search is wanted |
+   | `WEB_SEARCH_DEFAULT_MODE` | `manual` (or `automatic`/`off`) |
+   | `WEB_SEARCH_MONTHLY_CREDIT_LIMIT` | `1000` (global monthly credit ceiling) |
+   | `WEB_SEARCH_USER_MONTHLY_CREDIT_LIMIT` | `0` (per-user ceiling; 0 disables it) |
+   | `WEB_SEARCH_RATE_LIMIT_PER_MINUTE` | `10` |
+   | `WORKFLOW_LEASE_SECONDS` | `60` (worker lease duration; renewed while the worker is alive) |
+   | `WORKFLOW_QUEUED_STALE_SECONDS` | `120` (unclaimed queued-run grace before it is marked `interrupted`) |
+   | `WORKFLOW_RETENTION_DAYS` | `30` (terminal workflow runs older than this are purged; active runs are never purged) |
+   | `WORKFLOW_MAINTENANCE_INTERVAL_SECONDS` | `300` (periodic recovery and retention pass in the API process) |
+   | `WORKFLOW_PURGE_BATCH_LIMIT` | `200` (maximum runs purged per pass) |
    | `ALLOW_PROVIDER_FALLBACK` | `false` unless labelled fallback is wanted |
    | `MAX_UPLOAD_MB` | `10` |
    | `MAX_PDF_PAGES` | `20` |
    | `ALLOW_GUEST` | `true` |
 
 5. Deploy. Render assigns `PORT`; the Docker command binds `0.0.0.0` and uses that port. Do not hardcode 8000.
+   Branch check: `render.yaml` sets `autoDeploy: true` with no branch override, so Render follows the repository default branch (`main`). Render blueprint deploys already configured for another branch must be checked in the Render dashboard. The dashboard is not accessible from this environment, so the live Render branch setting was not verified in Phase 11.2.
 6. Wait for the container to start. The image installs `tesseract-ocr` and `tesseract-ocr-eng`.
 7. Test:
 
@@ -163,6 +176,7 @@ Audio reuses the existing provider keys; no separate audio key exists.
 
    Do not add the service-role key or any model key to Vercel.
 4. Deploy. Then copy the production domain.
+   Branch check: there is no `vercel.json` in the repository, so the Vercel production branch is a dashboard setting. Confirm in Vercel → Project → Settings → Git that Production Branch is `main`; this dashboard was not accessible in Phase 11.2 and remains an external verification step.
 5. Return to Render and set `FRONTEND_ORIGINS` to that exact origin. Redeploy or restart the service. CORS is an allowlist; a mismatch produces browser CORS errors.
 6. In Supabase Authentication URL configuration, set the Site URL to the Vercel domain.
 
@@ -255,3 +269,36 @@ If Docker is not installed locally, Render builds the same Dockerfile.
 - It does not run audio models locally in the browser or the backend.
 - It does not put the Supabase service-role key in the browser.
 - It does not claim a feature works until you verify it with your own credentials.
+
+## 13. Phase 11 authentication and training notes
+
+- Frontend env: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and optional `NEXT_PUBLIC_AUTH_OAUTH_PROVIDERS` (subset of `google,github`). Do not add the backend service-role key or `DATABASE_URL` to Vercel.
+- Protected pages are `/home`, `/projects`, `/prompts`, `/workflows`, `/memory`, `/library`, `/account`, `/forge`, `/onboarding`. `/chat` remains available to guests.
+- If the Supabase public env vars are empty, the UI shows an explicit "Authentication is not configured" state. It does not fake sign-in.
+- Model Forge training is not deployed to Render or Vercel. It runs only on a separate external NVIDIA CUDA GPU host with Python 3.10–3.12, at least 8 GB VRAM (16 GB+ recommended), 16 GB RAM and 15 GB free disk. Follow `training/README.md`; install training requirements only in that isolated environment.
+- No training job starts automatically. The backend stores only metadata, dataset entries, run/evaluation records and artifact checksums; it never stores model binaries and never replaces `dk_alpha`, `dk_beta`, `dk_gamma` or `dk_delta` automatically.
+- Workflow retention is operator-configurable through `WORKFLOW_RETENTION_DAYS` (default 30 days). Terminal runs older than the policy are purged by the API maintenance loop; active `queued`/`running` runs are never purged automatically, and users can delete individual terminal runs. Lease recovery marks runs from disappeared workers `interrupted` and requires an explicit user retry. See `docs/SECURITY.md` and `docs/TESTING.md`.
+- Live authentication and authenticated browser QA require a dedicated Supabase test project; follow `docs/PHASE11_2_AUTH_QA.md`. Never use production user data or production credentials for QA.
+
+## 14. Phase 11.3 web intelligence, identity and confidentiality
+
+### Enable live web search (Tavily free tier)
+
+1. Create a Tavily account and an API key at https://app.tavily.com. The intended tier is the free plan (1,000 credits/month); Emberline has no paid fallback or automatic upgrade.
+2. In the **Render backend** environment (never Vercel and never `NEXT_PUBLIC_*`), set:
+   - `TAVILY_API_KEY=<your key>`
+   - `WEB_SEARCH_ENABLED=true`
+   - `WEB_SEARCH_DEFAULT_MODE=manual` (use `automatic` only if you explicitly want opt-in automatic search as the server default)
+   - Optional limits: `WEB_SEARCH_MAX_RESULTS=5`, `WEB_SEARCH_MAX_EXTRACTED_SOURCES=3`, `WEB_SEARCH_TIMEOUT_SECONDS=20`, `WEB_SEARCH_MAX_QUERIES_PER_REQUEST=3`, `WEB_SEARCH_MAX_CONTENT_TOKENS=6000`, `WEB_SEARCH_MONTHLY_CREDIT_LIMIT=1000`, `WEB_SEARCH_RATE_LIMIT_PER_MINUTE=10`, `WEB_SEARCH_CACHE_TTL_SECONDS=300`, `WEB_SEARCH_MAX_EXTRACTED_CHARS=12000`.
+3. Restart the backend service. Confirm `GET /api/v1/meta/public` reports `web_search.enabled: true`, `configured: true`, `available: true` and shows no key value.
+4. In `/chat`, select a hosted model (or `dk_delta`), turn on **Search Web**, run one manual query such as a current-news question, and verify: research stages appear, real source cards open in a new tab with domain and dates, `done` carries `web_search.status: ok`, and the answer cites retrieved sources. Verify a normal non-search question does not trigger search.
+5. Check Render logs for `web_search` failures without printing any key. Revoke and rotate the Tavily key from the same Render environment if leaked.
+
+### Rollback and safety
+
+- Set `WEB_SEARCH_ENABLED=false` to disable search immediately without removing the key. The composer shows the disabled state and no provider calls occur.
+- Leave `TAVILY_API_KEY` empty to run unconfigured; search controls are disabled with an explicit server-status message.
+- **No frontend configuration is needed or allowed** for Tavily. Do not add the key to Vercel.
+- Product identity (creator/owner Puneeth Ram, tagline "Intelligence, without boundaries.") is server-central in `backend/app/services/product_identity.py`; no deployment variable is required.
+- Confidentiality is enforced server-side; it cannot make the public GitHub source code secret. Make the repository private if source confidentiality is required.
+- **Usage accounting in production:** apply migration `005_web_search_accounting.sql` and set `DATABASE_URL` to use durable PostgreSQL accounting. With a database, the global monthly quota and optional `WEB_SEARCH_USER_MONTHLY_CREDIT_LIMIT` are enforced with row locks and durable reservations; if the database cannot verify a reservation, search fails closed. Without a database, counters remain process-local and are not a cross-worker billing guarantee. The result cache stays process-local. Live Tavily access must be verified with a real key before you claim it works. See `docs/WEB_INTELLIGENCE.md` and `docs/CONFIDENTIALITY_AND_DISCLOSURE.md`.

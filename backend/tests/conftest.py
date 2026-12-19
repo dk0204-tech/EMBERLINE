@@ -20,6 +20,7 @@ from app.storage.supabase import SupabaseStorage  # noqa: E402
 GET_SETTINGS_MODULES = [
     "app.api.routes.health",
     "app.api.routes.meta",
+    "app.api.routes.chat",
     "app.api.routes.documents",
     "app.api.routes.audio",
     "app.core.rate_limit",
@@ -35,6 +36,15 @@ def patch_settings(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Setti
     for module in GET_SETTINGS_MODULES:
         monkeypatch.setattr(f"{module}.get_settings", lambda: settings)
     return settings
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    from app.core.rate_limit import limiter
+
+    limiter.clear()
+    yield
+    limiter.clear()
 
 
 @pytest.fixture

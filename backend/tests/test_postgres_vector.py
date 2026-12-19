@@ -47,13 +47,44 @@ def find_postgres_binaries() -> tuple[Path | None, Path | None]:
     return (Path(initdb) if initdb else None), (Path(pg_ctl) if pg_ctl else None)
 
 
+def _postgres_sharedir(initdb: Path | None) -> Path | None:
+    if initdb is None:
+        return None
+    config = initdb.parent / ("pg_config.exe" if initdb.suffix.lower() == ".exe" else "pg_config")
+    try:
+        result = subprocess.run(
+            [str(config), "--sharedir"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return Path(result.stdout.strip())
+    except Exception:  # noqa: BLE001 - fall back to path probe
+        pass
+    return initdb.resolve().parent.parent / "share"
+
+
 INITDB, PG_CTL = find_postgres_binaries()
 PG_AVAILABLE = INITDB is not None and PG_CTL is not None and PG_CTL.exists()
-
-pytestmark = pytest.mark.skipif(
-    not PG_AVAILABLE,
-    reason="Isolated PostgreSQL binaries not available (initdb/pg_ctl missing).",
+_SHAREDIR = _postgres_sharedir(INITDB)
+VECTOR_AVAILABLE = bool(
+    _SHAREDIR and (_SHAREDIR / "extension" / "vector.control").exists()
 )
+
+pytestmark = [
+    pytest.mark.skipif(
+        not PG_AVAILABLE,
+        reason="Isolated PostgreSQL binaries not available (initdb/pg_ctl missing).",
+    ),
+    pytest.mark.skipif(
+        not VECTOR_AVAILABLE,
+        reason=(
+            "PostgreSQL 'vector' extension is not installed in this PostgreSQL "
+            "installation; pgvector integration prerequisites are unavailable."
+        ),
+    ),
+]
 
 
 def _free_port() -> int:
@@ -72,8 +103,19 @@ async def pg_dsn():
     data_dir = tmp / "data"
     try:
         subprocess.run(
-            [str(INITDB), "-D", str(data_dir), "-A", "trust", "--no-instructions"],
-            check=True, capture_output=True, timeout=120,
+            [
+                str(INITDB),
+                "-D",
+                str(data_dir),
+                "-U",
+                "postgres",
+                "-A",
+                "trust",
+                "--no-instructions",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=120,
         )
         subprocess.run(
             [str(PG_CTL), "-D", str(data_dir), "-l", str(tmp / "pg.log"),
@@ -106,6 +148,7 @@ async def pg_dsn():
 async def test_pgvector_extension_and_distance(pg_dsn: str) -> None:
     conn = await asyncpg.connect(pg_dsn)
     try:
+        await conn.execute("CREATE SCHEMA IF NOT EXISTS extensions")
         await conn.execute('CREATE EXTENSION IF NOT EXISTS "vector" WITH SCHEMA extensions')
         await conn.execute("CREATE TABLE t (id int primary key, v extensions.vector(3))")
         await conn.execute("INSERT INTO t VALUES (1, '[1,0,0]'), (2, '[0,1,0]')")

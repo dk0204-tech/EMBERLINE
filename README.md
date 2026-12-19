@@ -1,8 +1,8 @@
 # Emberline
 
-**A cinematic multimodal AI workspace.** Conversation, image understanding, document intelligence and image creation in one warm, dark interface.
+**Intelligence, without boundaries.** An independent multimodal AI workspace created and owned by Puneeth Ram.
 
-Emberline uses real hosted inference through independent providers: xAI (Grok), Google Gemini, Groq and optionally Hugging Face Inference Providers. Answers stream from a real model, OCR runs on a real Tesseract engine, and Image Studio returns actual generated JPEGs. There are no simulated responses and no placeholder images.
+Emberline brings multiple AI models, multimodal capabilities, real-time web research and intelligent workflows into one workspace in a warm, dark interface. It uses real hosted inference through independent providers: xAI (Grok), Google Gemini, Groq and optionally Hugging Face Inference Providers. Answers stream from a real model, OCR runs on a real Tesseract engine, and Image Studio returns actual generated JPEGs. There are no simulated responses and no placeholder images.
 
 Curated model identities are `dk_alpha` (Gemini), `dk_beta` (Groq text), `dk_gamma` (Groq vision) and `dk_delta` (local browser Qwen). These are display aliases: provider requests still use the real configured provider model IDs, legacy stored IDs keep resolving, and discovered Hugging Face or installed local models are not renamed. See [EMBERLINE_PHASE_10_REPORT.md](EMBERLINE_PHASE_10_REPORT.md).
 
@@ -16,6 +16,14 @@ Curated model identities are `dk_alpha` (Gemini), `dk_beta` (Groq text), `dk_gam
 - Images: FLUX.2 Klein 4B generation with an interactive DitherVeil preview and download
 - History: Supabase when signed in, local browser storage in guest mode
 - Settings: eight orb presets, quality, reduced motion, theme, account, provider status
+- Workspace (Phase 11): dashboard, projects with instructions and attached documents, Knowledge Library, Prompt Studio, Workflow Studio, user-controlled Memory, Model Forge, Model Hub and private account settings
+- Projects and Knowledge Library: per-user projects, document upload/extraction/chunking, owner-scoped lexical and optional semantic retrieval with page-cited answers
+- Prompt Studio: reusable prompts, immutable versions, variable rendering that leaves missing variables visible, duplication and delete
+- Workflow Studio: up to 8 sequential text steps, explicit model per step, durable runs, cancellation, lease-based heartbeat and interrupted-run recovery
+- Memory: off by default; explicit global or project-scoped notes that users can inspect, edit, delete or disable
+- Model Forge: dataset validation (licence, provenance, PII, splits), experiment/evaluation records, artifact registry, promotion gate and rollback; training tooling is isolated under `training/` and never runs inside the backend API
+- Web Intelligence: optional Tavily-backed search/extraction with server-side configuration, disabled by default, source citations, SSRF guards and durable PostgreSQL usage accounting (`005_web_search_accounting.sql`)
+- Account lifecycle: Supabase Auth sign-up, sign-in, confirmation, password recovery/reset, session refresh, logout, protected routes, protected export and durable deletion
 
 ---
 
@@ -55,7 +63,14 @@ More captures and notes are in [`docs/screenshots/`](docs/screenshots/README.md)
 | Text-to-speech | Real hosted call (Groq, xAI or Gemini) when that provider is configured |
 | Voice notes in chat | Explicit microphone recording or upload, transcript reviewed before sending; audio is never sent to a text model |
 | Audio retention | None by default; transcript text can be saved to your own account when you opt in |
-| Document Q&A | PostgreSQL full-text retrieval over owned chunks, with page references |
+| Document Q&A | Owner-scoped lexical retrieval plus optional semantic embeddings when an embedding model is configured; hybrid/lexical method is reported, with page references |
+| Projects and Knowledge Library | Real PostgreSQL-backed projects, document attach/detach, extraction, chunking and owner-scoped search; RLS in migration 004 |
+| Prompt Studio | Real prompt/version persistence and safe variable rendering; missing variables stay visible |
+| Workflow Studio | Real sequential execution through configured model providers when a user starts a run; durable run state, cancellation, lease recovery and retention; failed steps may be retried explicitly and are not exactly-once externally |
+| User-controlled Memory | Off by default; global/project notes only when enabled; never auto-ingested from conversations or documents; deletable |
+| Model Forge | Real dataset validation, metadata registry, evaluation comparison, promotion gate and rollback. No model is trained by the backend, no weights are downloaded by API requests, and metadata promotion never claims runtime verification |
+| Web Intelligence | Optional Tavily search/extraction, disabled by default (`WEB_SEARCH_ENABLED=false`); direct page fetching disabled by default; no paid fallback. Live Tavily access requires an operator key and has not been live-tested here |
+| Authenticated browser QA | Blocked in this checkout until a dedicated Supabase test project and disposable test user exist; see [docs/PHASE11_2_AUTH_QA.md](docs/PHASE11_2_AUTH_QA.md) |
 | Conversation persistence | Real Supabase/Postgres when configured; local storage in guest mode |
 | Image storage | Private Supabase bucket; PostgreSQL holds metadata only |
 | Model discovery | Real public Hugging Face Hub and Inference Providers metadata; no weights downloaded, no inference |
@@ -80,8 +95,11 @@ backend/ (FastAPI in Docker on Render, Tesseract installed)
    ├── Browser-local ONNX model catalogue and pinned-revision installer
    ├── Cloudflare Workers AI image adapter + private Supabase Storage
    ├── Audio domain (ASR, TTS, voice metadata) with typed audio-only providers
-   ├── OCR, PDF extraction and document retrieval service
-   └── Supabase PostgreSQL (SQLAlchemy async + asyncpg)
+   ├── Phase 11 workspace services: projects, prompts, memory, durable workflows, Model Forge metadata
+   ├── Web intelligence: provider-neutral Tavily adapter, SSRF guards, durable PostgreSQL accounting (migration 005)
+   ├── OCR, PDF extraction and owner-scoped lexical/semantic document retrieval
+   ├── Supabase Auth token verification + owner-scoped API routes
+   └── Supabase PostgreSQL (SQLAlchemy async + asyncpg, RLS migrations 001–005)
 ```
 
 - Provider abstraction: `backend/app/providers/base.py`
@@ -97,9 +115,26 @@ The Hub page at `/models` reads public Hugging Face metadata. It is not the chat
 
 The detail view also shows a lifecycle state: `DISCOVERED`, `HOSTED_READY`, `LOCAL_CANDIDATE`, `CONFIGURATION_REQUIRED`, `CONFIGURED_UNVERIFIED`, `MODEL_VERIFIED`, `INFERENCE_VERIFIED` or `UNAVAILABLE`. Provider metadata can reach `MODEL_VERIFIED`. Only an explicit operator command can reach `INFERENCE_VERIFIED`. Hosted models still require `HF_HOSTED_ALLOWED_MODELS`; local candidates are not downloaded or installed. Saved models live in this browser only.
 
+### Workspace, Projects, Library, Prompts, Workflows, Memory and Forge (Phase 11)
+
+All Phase 11 workspace routes require a verified Supabase access token; ownership comes from the token, never from a client-supplied user ID. Migration `004_phase11_workspace.sql` adds workspaces, projects, project-document links, memory entries, saved prompts with immutable versions, workflows with lease-based runs, and Forge datasets/experiments/evaluations/artifacts with owner-scoped RLS.
+
+- **Projects and Knowledge Library:** create/edit/archive projects, attach only your own documents, upload/OCR/extract PDF/TXT/DOCX, chunk and retrieve with page-cited answers. Retrieval is lexical by default; semantic fusion is used only when an embedding model is configured and reports its actual method, and the UI does not claim hybrid retrieval when embeddings are unavailable. Deleting a project detaches conversations and removes project-scoped links/memory while keeping conversations, documents and global memory.
+- **Prompt Studio:** prompts store version snapshots; rendering substitutes only supplied `{{variable}}` values and leaves missing variables visible. No template expression is evaluated as code.
+- **Workflow Studio:** sequential, bounded (maximum 8 steps), explicit model per step, no loops/tools/shell. Runs are durable and user-started; cancellation is cooperative and leases recover interrupted runs. Retrying an interrupted/failed step may repeat that external provider call; exactly-once provider execution is not guaranteed and is disclosed in the UI and docs.
+- **Memory:** disabled by default. Only explicit user-created global or project-scoped entries are stored; conversations and documents are not auto-ingested. Disabled memory is not injected into context; deleting an entry removes the stored row.
+- **Model Forge:** validates datasets (structure, provenance, licence, PII findings with optional redaction, group-aware splits) and records experiments/evaluations/artifacts. The backend API is metadata-only and never starts training or downloads weights; training tooling lives under `training/` and requires explicit GPU confirmation. Promotion is a metadata release state, not runtime verification; `runtime_verified` stays false unless actually tested.
+- **Account:** Supabase Auth is the only identity provider; cookies are refreshed by `frontend/proxy.ts`, protected pages call server `ProtectedPage`, and every backend route verifies the token. Returning users who completed onboarding are redirected away from `/onboarding` to `/home`. Account export (format version 4) includes workspace, projects, prompts, memory, workflows/runs and Forge metadata; deletion explicitly removes workflow rows and cascades through the profile.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md) and [docs/PHASE11_2_AUTH_QA.md](docs/PHASE11_2_AUTH_QA.md).
+
 ### Audio
 
 Audio has its own domain at `backend/app/audio/` and its own routes under `/api/v1/audio`. It is never routed through `ChatProvider` or the chat-completions endpoint. The `/audio` page transcribes recordings, generates speech with documented voices, and lists only audio models Emberline can actually execute or attest. Microphone capture needs an explicit click, shows a recording indicator, and transmits only when you press Transcribe. Audio bytes are processed in memory and are not stored; a transcript is saved only when you opt in while signed in. See [EMBERLINE_PHASE_9_REPORT.md](EMBERLINE_PHASE_9_REPORT.md).
+
+### Live web research, identity and confidentiality (Phase 11.3)
+
+Optional server-controlled live web research uses Tavily search and extraction, with no provider-generated answers and no paid fallback. Search modes are `off`, `manual` and opt-in `automatic`; the composer has a Search Web toggle, freshness, depth and custom date controls. Real source cards show title, domain, URL, published and retrieved dates, description and relevance. `dk_delta` retrieves web context through `POST /api/v1/chat/web-context` as text but still generates in the browser. Product identity (creator/owner Puneeth Ram, tagline "Intelligence, without boundaries.") is centralized and tested. Confidentiality is enforced server-side before model or search calls, with a matching local policy. See [docs/WEB_INTELLIGENCE.md](docs/WEB_INTELLIGENCE.md), [docs/PRODUCT_IDENTITY.md](docs/PRODUCT_IDENTITY.md) and [docs/CONFIDENTIALITY_AND_DISCLOSURE.md](docs/CONFIDENTIALITY_AND_DISCLOSURE.md). Live Tavily access is not verified until an operator configures a key and runs a real request.
 
 ### Browser-local models
 
@@ -118,7 +153,7 @@ Set `HF_INFERENCE_VERIFICATION_FILE` to a writable path to show the timestamp in
 
 ### Technology
 
-**Frontend:** Next.js 15 (App Router), React 19, strict TypeScript, Tailwind CSS, OGL, React Bits components (CrystalizedBall, DitherVeil, GlassSurface, NeonGlyphs, PlasmaWave), Lucide, react-markdown + remark-gfm, react-syntax-highlighter, Supabase JS/SSR.
+**Frontend:** Next.js 16 (App Router), React 19, strict TypeScript, Tailwind CSS, OGL, React Bits components (CrystalizedBall, DitherVeil, GlassSurface, NeonGlyphs, PlasmaWave), Lucide, react-markdown + remark-gfm, react-syntax-highlighter, Supabase JS/SSR.
 
 **Backend:** Python, FastAPI, Pydantic 2, Uvicorn, HTTPX, SQLAlchemy 2 async, asyncpg, PyMuPDF, Pillow, pytesseract, python-docx, Tesseract 5.
 
@@ -131,18 +166,21 @@ Set `HF_INFERENCE_VERIFICATION_FILE` to a writable path to show the timestamp in
 ```text
 .
 ├── frontend/
-│   ├── app/                 page.tsx, chat/, images/, models/, models/local/, settings/, privacy/
+│   ├── app/                 page.tsx, chat/, images/, models/, models/local/, settings/, privacy/, home/, onboarding/, projects/, prompts/, workflows/, memory/, library/, account/, forge/, auth routes
 │   ├── components/
 │   │   ├── ai/              CrystalizedBall, DitherVeil, GlassSurface, NeonGlyphs, PlasmaWave + CSS
 │   │   ├── chat/            workspace, composer, sidebar, messages, OCR panel
 │   │   ├── hub/             Model Hub search, cards, detail panel
 │   │   ├── local/           Local model discovery, install and storage UI
+│   │   ├── workspace/       Onboarding, dashboard, account, protected page shell
+│   │   ├── projects/        Projects and project detail
+│   │   ├── library/, prompts/, workflows/, memory/, forge/, auth/
 │   │   ├── image-studio/
 │   │   ├── landing/
 │   │   ├── settings/
 │   │   └── shared/
 │   ├── hooks/               auth, settings, chat, media query
-│   ├── lib/                 api, brand, types, hub, guest store, presets, image
+│   ├── lib/                 api, brand, types, hub, guest store, presets, image, phase11-api, confidentiality
 │   ├── tests/
 │   ├── package.json
 │   └── .env.example
@@ -152,20 +190,23 @@ Set `HF_INFERENCE_VERIFICATION_FILE` to a writable path to show the timestamp in
 │   │   ├── api/routes/
 │   │   ├── core/
 │   │   ├── providers/
-│   │   ├── services/
+│   │   ├── services/        chat, web_search/, workflows, forge, projects, prompts, memory, account
 │   │   ├── models/          (SQLAlchemy models live in database/models.py)
 │   │   ├── schemas/
 │   │   ├── database/
 │   │   ├── auth/
 │   │   └── utils/           (shared validation lives in core/security.py)
+│   ├── migrations/          001–005 additive feature migrations
 │   ├── tests/
 │   ├── requirements.txt
 │   ├── Dockerfile
 │   └── .env.example
-├── supabase/migrations/0001_init.sql, 0002_phase2.sql
-├── docs/                    ARCHITECTURE, DEPLOYMENT, SECURITY, PROVIDER_CONFIGURATION, TESTING, THIRD_PARTY_NOTICES
-├── .github/workflows/ci.yml
+├── training/                isolated Forge tooling (never installed in backend image)
+├── supabase/migrations/     0001_init.sql, 0002_phase2.sql, 0003_safety.sql
+├── docs/                    ARCHITECTURE, DEPLOYMENT, SECURITY, PROVIDER_CONFIGURATION, TESTING, WEB_INTELLIGENCE, PRODUCT_IDENTITY, PHASE11_2_AUTH_QA, RELEASE_CHECKLIST, PHASE11_VERIFICATION
+├── .github/workflows/ci.yml eight CI jobs
 ├── render.yaml
+├── PHASE_11_FINAL_REPORT.md
 └── README.md
 ```
 
@@ -222,7 +263,7 @@ Open http://localhost:3000.
 
 ### 3. Optional account and persistence
 
-Add the Supabase values to both `.env` files and run the migrations in order: `0001_init.sql`, `0002_phase2.sql`, `0003_safety.sql`. `0004_drop_legacy_image_base64.sql` is a separate manual step that is safe only after the image backfill is verified. Create a private `generated-images` bucket. Without them the app runs in guest mode: chat works, history is local, the account button explains why sign-in is unavailable.
+Add the Supabase values to both `.env` files and run the migrations in order: baseline `supabase/migrations/0001_init.sql`, `0002_phase2.sql`, `0003_safety.sql`, then additive feature migrations `backend/migrations/001_create_pgvector_and_embeddings.sql`, `002_create_collections.sql`, `003_create_audio_transcriptions.sql`, `004_phase11_workspace.sql`, `005_web_search_accounting.sql`. `0004_drop_legacy_image_base64.sql` is a separate manual step that is safe only after the image backfill is verified. Create a private `generated-images` bucket. Without them the app runs in guest mode: guest chat works, history is local, the account button explains why sign-in is unavailable; Phase 11 workspace routes require a verified session.
 
 ---
 
@@ -278,6 +319,18 @@ Add the Supabase values to both `.env` files and run the migrations in order: `0
 | `ALLOW_GUEST` | no | default true |
 | `REQUEST_TIMEOUT_SECONDS` | no | model timeout, default 90 |
 | `OCR_TIMEOUT_SECONDS` | no | default 60 |
+| `WORKFLOW_LEASE_SECONDS` | no | Workflow worker lease heartbeat interval, default `60` |
+| `WORKFLOW_QUEUED_STALE_SECONDS` | no | Grace period before an unclaimed queued run is marked interrupted, default `120` |
+| `WORKFLOW_RETENTION_DAYS` | no | Terminal run retention, default `30`; active runs are never purged |
+| `WORKFLOW_MAINTENANCE_INTERVAL_SECONDS` | no | Recovery/purge maintenance interval, default `300` |
+| `WORKFLOW_PURGE_BATCH_LIMIT` | no | Maximum runs purged per pass, default `200` |
+| `TAVILY_API_KEY` | optional (server only) | Enables Tavily search/extraction only when `WEB_SEARCH_ENABLED=true`; never expose to the frontend |
+| `WEB_SEARCH_ENABLED` | no | Default `false`; web search stays off even if a key exists until explicitly enabled |
+| `WEB_SEARCH_DEFAULT_MODE` | no | `off`, `manual` (default) or `automatic` |
+| `WEB_SEARCH_MONTHLY_CREDIT_LIMIT` | no | Global monthly credit quota, default `1000` |
+| `WEB_SEARCH_USER_MONTHLY_CREDIT_LIMIT` | no | Optional per-user monthly quota (`0` disables; durable when PostgreSQL is configured) |
+| `WEB_SEARCH_RATE_LIMIT_PER_MINUTE` | no | Web-search requests per client per minute, default `10` |
+| `WEB_SEARCH_CACHE_TTL_SECONDS` | no | Process-local result cache TTL, default `300` |
 
 ### Frontend (`frontend/.env.local` or Vercel)
 
@@ -286,8 +339,9 @@ Add the Supabase values to both `.env` files and run the migrations in order: `0
 | `NEXT_PUBLIC_API_BASE_URL` | yes | Render URL or local backend |
 | `NEXT_PUBLIC_SUPABASE_URL` | for auth | Public Supabase URL |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | for auth | Public anon key |
+| `NEXT_PUBLIC_AUTH_OAUTH_PROVIDERS` | no | Comma-separated subset of `google,github`; empty hides OAuth buttons |
 
-Only `NEXT_PUBLIC_*` values reach the browser, and they contain no secrets.
+Only `NEXT_PUBLIC_*` values reach the browser, and they contain no secrets (never put `SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, provider keys or `TAVILY_API_KEY` in frontend variables).
 
 ### Where each key comes from
 
@@ -316,7 +370,15 @@ Base path: `/api/v1`. Interactive docs at `/docs`.
 | GET | `/api/v1/models/discover` | Public Hub discovery (`q`, `task`, `author`, `provider`, `library`, `license`, `min_parameters`, `max_parameters`, `sort`, `limit`, `cursor`) |
 | GET | `/api/v1/models/discover/{model_id}` | Repository metadata, provider mapping and activation state |
 | GET | `/api/v1/health/providers` | Configured/available status per provider |
-| POST | `/api/v1/chat/stream` | SSE streaming chat (context + document retrieval) |
+| POST | `/api/v1/chat/stream` | SSE streaming chat (context + optional document/web context; deterministic creator answers bypass model, search and document retrieval) |
+| POST | `/api/v1/chat/web-context` | Web search/extraction context only for browser-local `dk_delta`; never calls a hosted model |
+| GET/POST | `/api/v1/profile`, `/api/v1/workspace` | Authenticated profile/onboarding/preferences/dashboard |
+| GET/POST/PATCH/DELETE | `/api/v1/projects`, `/api/v1/projects/{id}`, document attach/detach, project memory | Owner-scoped project lifecycle |
+| GET/POST/PATCH/DELETE | `/api/v1/prompts`, `/{id}`, versions, duplicate, render | Prompt Studio with immutable versions and safe variable rendering |
+| GET/POST/PATCH/DELETE | `/api/v1/workflows`, `/api/v1/workflows/{id}`, runs, cancel, retry, delete | Durable sequential workflows with lease recovery |
+| GET/POST/PATCH/DELETE | `/api/v1/memory`, `/{id}`, clear | Explicit user-controlled global/project memory |
+| GET | `/api/v1/search` | Owner-scoped workspace search |
+| GET/POST/... | `/api/v1/forge/*` | Dataset validation, base models, experiments, evaluations, artifacts, promotion/rollback, overview (metadata only) |
 | POST | `/api/v1/chat/stop` | Cancel a request by `request_id` |
 | GET/POST | `/api/v1/conversations` | List or create (auth) |
 | GET/PATCH/DELETE | `/api/v1/conversations/{id}` | Read, rename, delete (owner only) |
@@ -352,7 +414,18 @@ cd backend
 pytest
 ```
 
-Covers health, public config, model allowlist and routing, xAI streaming/vision/errors, context trimming, document chunking and owner-scoped retrieval, private storage paths and signed URLs, upload signature validation, size and page limits, PDF/TXT/DOCX extraction, OCR error paths, Cloudflare adapter success/quota/configuration, auth failure modes, conversation CRUD, ownership isolation, persistence, and Model Hub search, filters, sorting, pagination, detail lookup, compatibility labels, caching, timeouts, outages, rate limits, token secrecy and catalogue isolation.
+Covers health, public config, model allowlist and routing, provider streaming/vision/errors, context trimming, document chunking and owner-scoped retrieval, private storage paths and signed URLs, upload signature validation, size and page limits, PDF/TXT/DOCX extraction, OCR error paths, Cloudflare adapter, auth failure modes, conversation CRUD, ownership isolation, persistence, Model Hub search/filters/pagination/cache/limits, local-model catalogue, audio validation/adapters/routes, Phase 11 workspace APIs, workflow lease recovery and cancellation, Forge safety, creator identity, web-search providers/SSRF/accounting, and SQLite regression coverage.
+
+PostgreSQL 16 integration suites cover JSONB/RLS, audio migration 003, Phase 11 migration 004 Up/Down/Up plus non-superuser RLS and route ownership, web-search accounting migration 005 with non-superuser RLS, and vector integration when the PostgreSQL `vector` extension is installed. Set disposable local URLs to run them:
+
+```bash
+cd backend
+export TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/emberline_test
+export TEST_DATABASE_ASYNC_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:5433/emberline_test
+ALLOW_GUEST=true PYTHONPATH=. python -m pytest -o addopts="" -q tests/test_postgres_phase11.py tests/test_postgres_web_search_accounting.py
+```
+
+Never point these tests at production (they refuse non-local hosts and database names containing `prod`). Cloud pgvector is optional: without the extension, `test_postgres_vector.py` skips with the missing prerequisite.
 
 Frontend:
 
@@ -364,9 +437,9 @@ npm run typecheck
 npm run build
 ```
 
-Covers guest storage, title derivation, SSE parsing, stream error handling, brand and presets, plus Model Hub formatting, query parameters, saved models, cards, detail/readiness states, activation configuration snippets and model selector metadata.
+Covers guest storage, title derivation, SSE parsing, stream error handling, brand and presets, Model Hub/local model UI, audio workspace, auth redirects/proxy/routes, Phase 11 workspace screens and logic, deterministic local creator answers, confidentiality, web source cards and workflow retry disclosure.
 
-Not covered automatically: live provider calls (need your keys), real Supabase RLS and two-user isolation, real Tesseract OCR on the host, Docker startup on this machine, real WebGL rendering and browser end-to-end flows. See [docs/TESTING.md](docs/TESTING.md) for the manual checks and exact evidence to record.
+Not covered automatically here: live provider or Tavily calls (need keys and paid approval), real Supabase auth/authenticated browser flows (need a dedicated test project), host Tesseract OCR, local Docker image build (Docker CLI absent), real WebGL rendering and full authenticated browser E2E. Locally PostgreSQL 16 tests ran against a disposable local cluster; vector integration skips because pgvector is not installed. See [docs/TESTING.md](docs/TESTING.md), [docs/PHASE11_VERIFICATION.md](docs/PHASE11_VERIFICATION.md) and [docs/PHASE11_2_AUTH_QA.md](docs/PHASE11_2_AUTH_QA.md).
 
 ---
 
@@ -376,12 +449,12 @@ Full step-by-step guide: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 Short version:
 
-1. Create Supabase, run `supabase/migrations/0001_init.sql` then `0002_phase2.sql`, create a private `generated-images` bucket, copy URL, anon key, service key and session-pooler URI.
-2. Create an xAI key and/or Gemini/Groq keys, plus Cloudflare Workers AI credentials.
-3. Render → Blueprint → `render.yaml` (Docker, `backend/`, Tesseract installed) → set environment variables → deploy.
-4. Vercel → import repo → root directory `frontend` → set `NEXT_PUBLIC_*` → deploy.
+1. Create Supabase and run `supabase/migrations/0001_init.sql`, `0002_phase2.sql`, `0003_safety.sql`, then `backend/migrations/001`–`005` in order. Create a private `generated-images` bucket; copy URL, anon key, service key and session-pooler URI. Set Supabase Site URL and allow `/auth/callback`, `/auth/confirm` and `/reset-password` redirects.
+2. Create an xAI key and/or Gemini/Groq keys, plus optional Cloudflare Workers AI credentials. `TAVILY_API_KEY` is optional; keep `WEB_SEARCH_ENABLED=false` until you explicitly want live web search.
+3. Render → Blueprint → `render.yaml` (Docker, `backend/`, Tesseract installed) → set environment variables → deploy. The backend starts safely without optional provider or Tavily keys.
+4. Vercel → import repo → root directory `frontend` → set `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` (and optional OAuth providers) → deploy.
 5. Put the Vercel origin in Render's `FRONTEND_ORIGINS`; put the Vercel domain in Supabase Site URL.
-6. Verify every feature with the checklist.
+6. Follow [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) before release. Do not deploy production migrations or paid services without explicit authorization.
 
 ---
 
@@ -400,14 +473,16 @@ See the detailed table in [DEPLOYMENT.md](docs/DEPLOYMENT.md#10-troubleshooting)
 
 ## Security and privacy
 
-- Provider keys live only in the backend environment.
-- CORS is an explicit allowlist.
-- Uploads are checked by magic bytes, size and page count; files are processed in memory.
-- Every conversation query is user-scoped; RLS protects direct database access.
-- Model IDs are server-allowlisted; hidden or paid models cannot be selected.
-- Rate limits are durable PostgreSQL counters per user or hashed IP, stricter for image generation and uploads.
+- Provider keys, `TAVILY_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and `DATABASE_URL` live only in the backend environment; no secret uses `NEXT_PUBLIC_*`.
+- CORS is an explicit allowlist; Next.js/proxy gate protected routes on the server and every backend route verifies the Supabase token.
+- Uploads are checked by magic bytes, size and page count; files are processed in memory; storage paths are user-owned.
+- Every conversation and Phase 11 workspace query is user-scoped; PostgreSQL RLS migrations 001, 003, 004 and 005 protect direct database access. Migration 005 server-owned accounting tables are default-deny with no anon policies.
+- Model IDs are server-allowlisted; hidden or paid models cannot be selected; `dk_delta` is browser-local only and never silently falls back to a hosted provider.
+- Rate limits are durable PostgreSQL counters per user or hashed IP; web-search accounting fails closed when durable PostgreSQL accounting cannot verify a reservation, and cache keys are user-scoped.
+- Memory is off by default and never auto-ingested from conversations/documents; Forge training never reads user account tables.
+- Web content and documents are wrapped as untrusted evidence; SSRF validation blocks private/metadata destinations and direct page fetching is disabled by default.
 - Images live in a private bucket; every object path starts with the verified user ID.
-- Logs contain no prompts, tokens, document text or provider bodies. See [docs/SECURITY.md](docs/SECURITY.md).
+- Logs contain no prompts, tokens, document text, dataset content or provider bodies. See [docs/SECURITY.md](docs/SECURITY.md).
 - Free tiers can use submitted content to improve the provider's products. This is disclosed in `/privacy`. Do not submit confidential material without checking the provider's current terms.
 
 ---
@@ -431,6 +506,8 @@ The rest of this project is provided as an application scaffold for the operator
 
 ## Product identity
 
-The name, tagline and description are centralized in `frontend/lib/brand.ts`. Change that file to rename the product without hunting through components.
+Emberline was created and owned by **Puneeth Ram**. Its tagline is **"Intelligence, without boundaries."** Creator/developer/builder/founder/owner questions about Emberline return exactly **`I was created by Puneeth Ram.`** deterministically before any model, web-search, embedding or document call and with zero web-search quota use. Hosted aliases (`dk_alpha`, `dk_beta`, `dk_gamma`) use the server handler; browser-local `dk_delta` uses the matching client handler before the worker or network. Questions about other entities (for example Gemini, Python or Qwen) continue normal handling. Upstream credits: Gemini by Google, GPT-OSS by OpenAI, Qwen by Alibaba's Qwen team; Emberline does not claim to have trained foundation models. Identity facts live in `backend/app/services/product_identity.py`, `frontend/lib/brand.ts` and `frontend/lib/local-inference/model-config.ts`. See [docs/PRODUCT_IDENTITY.md](docs/PRODUCT_IDENTITY.md).
 
 Emberline is not affiliated with OpenAI, Google, Cloudflare, Supabase, or React Bits.
+
+**Confidentiality note:** the public GitHub repository exposes the source code. Chat confidentiality protects secrets and sensitive operational details but cannot make public source code secret; make the repository private if source confidentiality is required. See [docs/CONFIDENTIALITY_AND_DISCLOSURE.md](docs/CONFIDENTIALITY_AND_DISCLOSURE.md).

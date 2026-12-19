@@ -33,6 +33,8 @@ export const TASK_IDS = [
   'vision',
   'document-qa',
   'document-summary',
+  'data-analysis',
+  'long-form-writing',
   'audio-transcription',
   'speech-generation',
   'fast-response',
@@ -52,6 +54,8 @@ export interface TaskOption {
   needsDocument?: boolean;
   needsLocal?: boolean;
   needsFast?: boolean;
+  needsReasoning?: boolean;
+  minOutputTokens?: number;
 }
 
 export const TASK_OPTIONS: readonly TaskOption[] = [
@@ -66,8 +70,9 @@ export const TASK_OPTIONS: readonly TaskOption[] = [
     id: 'coding',
     label: 'Coding',
     description: 'Write, debug or explain code.',
-    requiredContext: null,
+    requiredContext: 8_000,
     needsVision: false,
+    needsReasoning: true,
   },
   {
     id: 'reasoning',
@@ -75,6 +80,7 @@ export const TASK_OPTIONS: readonly TaskOption[] = [
     description: 'Logical and multi-step problem solving.',
     requiredContext: 16_000,
     needsVision: false,
+    needsReasoning: true,
   },
   {
     id: 'mathematics',
@@ -82,6 +88,7 @@ export const TASK_OPTIONS: readonly TaskOption[] = [
     description: 'Arithmetic and quantitative problems.',
     requiredContext: 16_000,
     needsVision: false,
+    needsReasoning: true,
   },
   {
     id: 'summarisation',
@@ -115,10 +122,27 @@ export const TASK_OPTIONS: readonly TaskOption[] = [
   {
     id: 'document-summary',
     label: 'Document summary',
-    description: 'Summarize uploaded documents. Requires document context support.',
+    description:
+      'Summarize every indexed section of uploaded documents. Large documents use staged coverage; requires document context support.',
     requiredContext: 32_000,
     needsVision: false,
     needsDocument: true,
+  },
+  {
+    id: 'data-analysis',
+    label: 'Data analysis',
+    description: 'Interpret tables, datasets, structured data and quantitative evidence.',
+    requiredContext: 16_000,
+    needsVision: false,
+    needsReasoning: true,
+  },
+  {
+    id: 'long-form-writing',
+    label: 'Long-form writing',
+    description: 'Write structured long articles or reports with a larger output budget.',
+    requiredContext: 16_000,
+    needsVision: false,
+    minOutputTokens: 2_048,
   },
   {
     id: 'audio-transcription',
@@ -186,10 +210,16 @@ export function suggestTask(prompt: string): TaskId | null {
   if (/\b(transcribe|transcription)\b/.test(text)) return 'audio-transcription';
   if (/\b(text to speech|speech|read aloud)\b/.test(text)) return 'speech-generation';
   if (/\b(research|references|citations|sources|extract|key points)\b/.test(text)) return 'research';
+  if (/\b(data analysis|analy[sz]e (?:data|dataset|csv|table)|dataset|csv|spreadsheet|statistics)\b/.test(text)) {
+    return 'data-analysis';
+  }
   if (/\b(code|function|class|def |print\(|debug|traceback|exception|implement|algorithm)\b/.test(text)) {
     return 'coding';
   }
   if (/\b(\d+\s*[+\-*/=]\s*\d+|solve|calculate|equation|math)\b/.test(text)) return 'mathematics';
+  if (/\b(long-form|write an? (?:article|essay|report)|blog post|whitepaper)\b/.test(text)) {
+    return 'long-form-writing';
+  }
   if (/\b(because|therefore|implies|step by step|reasoning)\b/.test(text)) return 'reasoning';
   if (/\b(quick|fast|short answer|brief)\b/.test(text)) return 'fast-response';
   return null;
@@ -235,6 +265,8 @@ export interface CapabilityProfile {
   cost: CostEvidence;
   /** True when the model is flagged unavailable by the existing lifecycle. */
   unavailable: boolean;
+  /** Verified per-model reasoning control, when declared by generation metadata. */
+  reasoning: boolean;
   localReadiness: LocalReadiness | null;
   localInstallId: string | null;
   quantizations: string[];
@@ -333,6 +365,7 @@ export function toCapabilityProfile(model: ModelInfo, options?: {
     freeTier: Boolean(model.free_tier),
     cost,
     unavailable: model.status === 'UNAVAILABLE' || model.verification_status === 'unavailable',
+    reasoning: Boolean(model.generation?.reasoning_supported),
     localReadiness: readiness,
     localInstallId: install?.id ?? (isLocal ? model.id : null),
     quantizations: install ? [install.quantization] : [],
@@ -495,10 +528,10 @@ function costScore(
 }
 
 function taskCapabilityScore(profile: CapabilityProfile, task: TaskOption): number {
-  // The existing catalogue does not declare per-task quality. We score only
-  // hard capability evidence: vision support for vision tasks. Everything
-  // else is neutral — model names and popularity are never used.
+  // The catalogue does not declare per-task answer quality. We score only
+  // hard capability evidence: vision, declared reasoning controls and speed.
   if (task.needsVision) return profile.vision ? 1 : 0;
+  if (task.needsReasoning) return profile.reasoning ? 1 : 0.55;
   if (task.id === 'fast-response') return 0.8;
   return 0.6;
 }
@@ -559,6 +592,25 @@ export function recommendModels(
       excludedReason = 'This task needs verified image input, which this model does not declare.';
     else if (task.needsDocument && !profile.documentContext)
       excludedReason = 'This task needs document context support, which this model does not declare.';
+    else if (
+      profile.execution === 'local' &&
+      (profile.id === 'dk_delta' || profile.contextLimit !== null && profile.contextLimit <= 4_096) &&
+      (task.needsReasoning ||
+        task.minOutputTokens !== undefined ||
+        task.id === 'document-summary' ||
+        task.id === 'summarisation' ||
+        task.id === 'research' ||
+        task.id === 'data-analysis' ||
+        task.id === 'long-form-writing')
+    )
+      excludedReason =
+        'dk_delta is a lightweight local model (about 4K context, 256 output tokens) and is not suitable for complex reasoning, long output or large documents.';
+    else if (
+      task.minOutputTokens !== undefined &&
+      profile.maxOutputTokens !== null &&
+      profile.maxOutputTokens < task.minOutputTokens
+    )
+      excludedReason = `Known output limit (${profile.maxOutputTokens}) is below the ${task.minOutputTokens} tokens this task needs.`;
     else if (wantsLocalOnly && profile.execution !== 'local')
       excludedReason = 'Local-only was requested; hosted models are excluded.';
     else if (
@@ -617,6 +669,14 @@ export function recommendModels(
       reasons.push(`Known context capacity: ${profile.contextLimit.toLocaleString()} tokens.`);
     } else {
       limitations.push('Context limit is not declared for this model.');
+    }
+    if (task.needsReasoning && profile.reasoning) {
+      reasons.push('Declares model-specific reasoning controls for complex tasks.');
+    } else if (task.needsReasoning && profile.execution !== 'local') {
+      limitations.push('No verified per-model reasoning control is declared.');
+    }
+    if (profile.id === 'dk_delta') {
+      limitations.push('Lightweight local model: about 4K context, 256 output tokens; not for complex reasoning or large documents.');
     }
     if (profile.verification === 'provider-verified') {
       reasons.push('Provider metadata confirms the model id.');

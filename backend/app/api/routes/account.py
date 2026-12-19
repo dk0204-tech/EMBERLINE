@@ -21,11 +21,23 @@ from app.database.models import (
     DeletionJob,
     Document,
     DocumentChunk,
+    ForgeArtifact,
+    ForgeDataset,
+    ForgeEvaluation,
+    ForgeExperiment,
     GeneratedImage,
+    MemoryEntry,
     Message,
     Profile,
+    Project,
+    SavedPrompt,
     UsageRecord,
     UserPreference,
+    Workflow,
+    WorkflowRun,
+    WorkflowRunStep,
+    WorkflowStep,
+    Workspace,
 )
 from app.database.session import persistence_available, session_scope
 from app.services.account import find_active_job, start_or_resume
@@ -132,6 +144,144 @@ async def export_account(
             {"kind": row.kind, "provider": row.provider, "model": row.model, "created_at": _iso(row.created_at)}
             for row in usage
         ]
+        workspace = (
+            await session.execute(
+                select(Workspace).where(Workspace.user_id == user.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        projects = (
+            await session.execute(
+                select(Project)
+                .where(Project.user_id == user.id)
+                .order_by(Project.created_at)
+            )
+        ).scalars().all()
+        saved_prompts = (
+            await session.execute(
+                select(SavedPrompt)
+                .where(SavedPrompt.user_id == user.id)
+                .order_by(SavedPrompt.created_at)
+            )
+        ).scalars().all()
+        memories = (
+            await session.execute(
+                select(MemoryEntry)
+                .where(MemoryEntry.user_id == user.id)
+                .order_by(MemoryEntry.created_at)
+            )
+        ).scalars().all()
+        workflows = (
+            await session.execute(
+                select(Workflow)
+                .where(Workflow.user_id == user.id)
+                .order_by(Workflow.created_at)
+            )
+        ).scalars().all()
+        workflow_payload = []
+        for workflow in workflows:
+            steps = (
+                await session.execute(
+                    select(WorkflowStep)
+                    .where(WorkflowStep.workflow_id == workflow.id)
+                    .order_by(WorkflowStep.position)
+                )
+            ).scalars().all()
+            runs = (
+                await session.execute(
+                    select(WorkflowRun)
+                    .where(
+                        WorkflowRun.workflow_id == workflow.id,
+                        WorkflowRun.user_id == user.id,
+                    )
+                    .order_by(WorkflowRun.created_at)
+                )
+            ).scalars().all()
+            run_payload = []
+            for run in runs:
+                run_steps = (
+                    await session.execute(
+                        select(WorkflowRunStep)
+                        .where(WorkflowRunStep.run_id == run.id)
+                        .order_by(WorkflowRunStep.position)
+                    )
+                ).scalars().all()
+                run_payload.append(
+                    {
+                        "id": run.id,
+                        "status": run.status,
+                        "input": run.input,
+                        "output": run.output,
+                        "error": run.error,
+                        "attempt": run.attempt,
+                        "started_at": _iso(run.started_at),
+                        "finished_at": _iso(run.finished_at),
+                        "created_at": _iso(run.created_at),
+                        "steps": [
+                            {
+                                "position": step.position,
+                                "title": step.title,
+                                "instruction": step.instruction,
+                                "model": step.model,
+                                "resolved_model": step.resolved_model,
+                                "status": step.status,
+                                "input": step.input,
+                                "output": step.output,
+                                "error": step.error,
+                                "started_at": _iso(step.started_at),
+                                "finished_at": _iso(step.finished_at),
+                            }
+                            for step in run_steps
+                        ],
+                    }
+                )
+            workflow_payload.append(
+                {
+                    "id": workflow.id,
+                    "name": workflow.name,
+                    "description": workflow.description,
+                    "created_at": _iso(workflow.created_at),
+                    "updated_at": _iso(workflow.updated_at),
+                    "steps": [
+                        {
+                            "position": step.position,
+                            "title": step.title,
+                            "instruction": step.instruction,
+                            "model": step.model,
+                            "input_from": step.input_from,
+                        }
+                        for step in steps
+                    ],
+                    "runs": run_payload,
+                }
+            )
+        forge_datasets = (
+            await session.execute(
+                select(ForgeDataset)
+                .where(ForgeDataset.user_id == user.id)
+                .order_by(ForgeDataset.created_at)
+            )
+        ).scalars().all()
+        forge_experiments = (
+            await session.execute(
+                select(ForgeExperiment)
+                .where(ForgeExperiment.user_id == user.id)
+                .order_by(ForgeExperiment.created_at)
+            )
+        ).scalars().all()
+        forge_evaluations = (
+            await session.execute(
+                select(ForgeEvaluation)
+                .where(ForgeEvaluation.user_id == user.id)
+                .order_by(ForgeEvaluation.created_at)
+            )
+        ).scalars().all()
+        forge_artifacts = (
+            await session.execute(
+                select(ForgeArtifact)
+                .where(ForgeArtifact.user_id == user.id)
+                .order_by(ForgeArtifact.created_at)
+            )
+        ).scalars().all()
         transcriptions = (
             await session.execute(
                 select(AudioTranscription)
@@ -155,13 +305,150 @@ async def export_account(
 
     payload = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
-        "format_version": 2,
+        "format_version": 4,
         "complete": not missing_images,
         "missing_images": missing_images,
         "profile": {
             "id": user.id,
             "email": user.email,
             "display_name": profile.display_name if profile else None,
+            "onboarding_completed": bool(profile.onboarding_completed) if profile else False,
+        },
+        "workspace": {"id": workspace.id, "name": workspace.name} if workspace else None,
+        "projects": [
+            {
+                "id": row.id,
+                "name": row.name,
+                "description": row.description,
+                "icon": row.icon,
+                "instructions": row.instructions,
+                "preferred_model": row.preferred_model,
+                "archived": row.archived,
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+            }
+            for row in projects
+        ],
+        "saved_prompts": [
+            {
+                "id": row.id,
+                "title": row.title,
+                "description": row.description,
+                "body": row.body,
+                "category": row.category,
+                "tags": row.tags,
+                "favorite": row.favorite,
+                "current_version": row.current_version,
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+            }
+            for row in saved_prompts
+        ],
+        "memory_entries": [
+            {
+                "id": row.id,
+                "scope": row.scope,
+                "project_id": row.project_id,
+                "content": row.content,
+                "source": row.source,
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+            }
+            for row in memories
+        ],
+        "workflows": workflow_payload,
+        "forge": {
+            "datasets": [
+                {
+                    "id": row.id,
+                    "name": row.name,
+                    "description": row.description,
+                    "source": row.source,
+                    "license": row.license,
+                    "license_url": row.license_url,
+                    "task_category": row.task_category,
+                    "language": row.language,
+                    "version": row.version,
+                    "status": row.status,
+                    "content_hash": row.content_hash,
+                    "row_count": row.row_count,
+                    "entries": row.entries,
+                    "quality_report": row.quality_report,
+                    "created_at": _iso(row.created_at),
+                    "updated_at": _iso(row.updated_at),
+                }
+                for row in forge_datasets
+            ],
+            "experiments": [
+                {
+                    "id": row.id,
+                    "run_id": row.run_id,
+                    "name": row.name,
+                    "base_model": row.base_model,
+                    "base_revision": row.base_revision,
+                    "dataset_id": row.dataset_id,
+                    "dataset_version": row.dataset_version,
+                    "dataset_hash": row.dataset_hash,
+                    "config": row.config,
+                    "library_versions": row.library_versions,
+                    "hardware": row.hardware,
+                    "status": row.status,
+                    "loss_history": row.loss_history,
+                    "validation_metrics": row.validation_metrics,
+                    "checkpoint_paths": row.checkpoint_paths,
+                    "error": row.error,
+                    "started_at": _iso(row.started_at),
+                    "finished_at": _iso(row.finished_at),
+                    "created_at": _iso(row.created_at),
+                }
+                for row in forge_experiments
+            ],
+            "evaluations": [
+                {
+                    "id": row.id,
+                    "experiment_id": row.experiment_id,
+                    "name": row.name,
+                    "base_model": row.base_model,
+                    "candidate_model": row.candidate_model,
+                    "dataset_version": row.dataset_version,
+                    "status": row.status,
+                    "results": row.results,
+                    "category_results": row.category_results,
+                    "regression_flags": row.regression_flags,
+                    "promotion_eligible": row.promotion_eligible,
+                    "created_at": _iso(row.created_at),
+                    "completed_at": _iso(row.completed_at),
+                }
+                for row in forge_evaluations
+            ],
+            "artifacts": [
+                {
+                    "id": row.id,
+                    "experiment_id": row.experiment_id,
+                    "evaluation_id": row.evaluation_id,
+                    "identity": row.identity,
+                    "kind": row.kind,
+                    "version": row.version,
+                    "base_model": row.base_model,
+                    "base_revision": row.base_revision,
+                    "artifact_uri": row.artifact_uri,
+                    "checksum_sha256": row.checksum_sha256,
+                    "license": row.license,
+                    "license_verified": row.license_verified,
+                    "lineage": row.lineage,
+                    "model_card": row.model_card,
+                    "validation_state": row.validation_state,
+                    "release_state": row.release_state,
+                    "runtime_compatible": row.runtime_compatible,
+                    "browser_compatible": row.browser_compatible,
+                    "inference_format": row.inference_format,
+                    "promoted_by": row.promoted_by,
+                    "release_history": row.release_history,
+                    "created_at": _iso(row.created_at),
+                    "updated_at": _iso(row.updated_at),
+                }
+                for row in forge_artifacts
+            ],
         },
         "preferences": (
             {
@@ -169,6 +456,9 @@ async def export_account(
                 "animation_quality": preferences.animation_quality,
                 "reduced_motion": preferences.reduced_motion,
                 "theme": preferences.theme,
+                "default_response_mode": preferences.default_response_mode,
+                "default_model": preferences.default_model,
+                "memory_enabled": preferences.memory_enabled,
             }
             if preferences
             else None

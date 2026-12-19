@@ -1,0 +1,59 @@
+{
+  "backup": {
+    "output_directory": "C:\\Users\\<username>\\Emberline-Backups",
+    "scope": "public-schema",
+    "format": "custom",
+    "compression": "default",
+    "retain_previous_known_good": true
+  },
+  "connection": {
+    "source": "environment",
+    "variables": {
+      "DATABASE_URL": "postgresql://<user>:<password>@<host>:<port>/<database>",
+      "PG_BIN_DIR": "C:\\Program Files\\PostgreSQL\\17\\bin"
+    },
+    "note": "Never hardcode credentials. Use environment variables or a secure credential store."
+  },
+  "verification": {
+    "expected_tables": [
+      "profiles",
+      "conversations",
+      "messages",
+      "generated_images",
+      "user_preferences",
+      "usage_records",
+      "rate_counters",
+      "documents",
+      "document_chunks",
+      "image_backfill",
+      "image_leases",
+      "generation_requests",
+      "deletion_jobs"
+    ],
+    "expected_data_entries": 13,
+    "expected_functions": 2,
+    "expected_rls_policies": 8
+  },
+  "restore": {
+    "test_database_name_pattern": "emberline_*_test",
+    "allowed_hosts": ["127.0.0.1", "localhost", "::1"],
+    "require_confirmation": true,
+    "safe_test_mode_required_for_remote": true
+  },
+  "retention": {
+    "daily_backups": 7,
+    "weekly_backups": 4,
+    "monthly_backups": 3,
+    "off_device_copies": 1,
+    "encryption": "recommended"
+  },
+  "scheduling": {
+    "frequency": "daily",
+    "verification": "weekly",
+    "restore_drill": "monthly",
+    "windows_task_scheduler": {
+      "enabled": false,
+      "dry_run_first": true
+    }
+  }
+}

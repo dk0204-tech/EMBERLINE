@@ -37,7 +37,18 @@ uploads/
 tmp/
 generated/
 
-# logs and OS files
+# PostgreSQL backup archives and restore reports
+*.dump
+*.backup
+*.sql.gz
+backups/
+Emberline-Backups/
+restore-reports/
+*.json.bak
+
+# PowerShell backup metadata
+emberline-backup-*.json
+
 *.log
 .DS_Store
 Thumbs.db

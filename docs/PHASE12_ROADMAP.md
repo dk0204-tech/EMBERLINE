@@ -1,8 +1,9 @@
 # Emberline Phase 12 Roadmap — Knowledge Intelligence, Project-Aware Chat and Source-Grounded AI
 
 **Status date:** 2026-12-19<br>
-**Release baseline:** `82a1c749382187e014ce631549a5cfbbd1124200`; current local HEAD `5ee0b7e5a75edbc348ded5553850a3549223e7cd` (Phase 12.1 collections commit) plus uncommitted Phase 12 changes<br>
-**Local branch:** `phase-12-development` (no commit, push, merge or deploy)<br>
+**Release baseline:** `82a1c749382187e014ce631549a5cfbbd1124200` (Phase 11 candidate, now merged into main as `12c0082c5b1769248836f88617a63aec21992c08`)<br>
+**Current branch HEAD:** `5d3f11eff670ae86a1d499f04d38dbcc9584f5ae` (branch `phase-12-development`)<br>
+**Status:** Committed and pushed; PR #2 open against main. CI passed 9/9 jobs. Vercel preview ready. Not merged or deployed.<br>
 **Environment:** QA Supabase project `rencjjddyidjotnrwole` only; production untouched.
 
 ## 1. Product objective

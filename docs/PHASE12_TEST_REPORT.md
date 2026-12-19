@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-19<br>
 **Environment:** Windows, Git Bash; Node v26.13.1, npm 11.20, Next.js 16.5.1; Python backend virtualenv.<br>
-**Baseline:** `82a1c749382187e014ce631549a5cfbbd1124200`; local HEAD `5ee0b7e5a75edbc348ded5553850a3549223e7cd` on `phase-12-development` plus uncommitted Phase 12 changes.<br>
+**Baseline:** `82a1c749382187e014ce631549a5cfbbd1124200` (now merged into main); branch HEAD `5d3f11eff670ae86a1d499f04d38dbcc9584f5ae` on `phase-12-development`.<br>
 **QA project:** `rencjjddyidjotnrwole` (local QA only; production untouched).
 
 ## Summary
@@ -26,8 +26,8 @@
 | Backend `pytest -q` as-is | **PASS** | exit 0 (no summary printed by configured `-q`; summary above from `-o addopts="" -q`) |
 | PostgreSQL integration suites | **PASS** | `tests/test_postgres_phase12.py` → 2 passed; `test_postgres_jsonb.py` → 6 passed; `test_postgres_audio.py` → 6 passed; `test_postgres_phase11.py` → 4 passed; `test_postgres_web_search_accounting.py` → 10 passed; all on disposable local PG 16.16 at 127.0.0.1:55433 (no production contact) |
 | Semantic/hybrid live with real embeddings | **NOT TESTED** | No embedding model/provider configured in local QA; paths tested with deterministic fake embedding service |
-| Remote CI for Phase 12 | **NOT TESTED** | Changes uncommitted; push not authorized |
-| Production deployment | **NOT TESTED** | Not authorized; production unchanged |
+| Remote CI for Phase 12 | **PASS** | Push run `50469262583` (9/9 jobs) and PR run `50470432400` (9/9 jobs) on branch `phase-12-development` |
+| Production deployment | **NOT DONE** | Not authorized; Vercel preview ready, production unchanged |
 | Email login/delivery | **BLOCKED** | Phase 11 SMTP `.test` domain blocker unchanged; unrelated to Phase 12 |
 
 ## New automated tests
@@ -81,4 +81,5 @@
 - Evaluation metrics are synthetic regression metrics on a 6-document corpus using the
   SQLite keyword path; they are not production quality claims.
 - Only migration 006 was applied, only to QA. No Phase 11 migration was rerun.
-- No production or remote CI verification was performed for uncommitted Phase 12 changes.
+- Remote CI verified: push run `50469262583` (9/9 jobs) and PR run `50470432400` (9/9 jobs).
+- Vercel preview is ready. Production deployment not performed.

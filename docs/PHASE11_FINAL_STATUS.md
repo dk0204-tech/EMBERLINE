@@ -8,9 +8,8 @@
 
 ## Verdict
 
-**Phase 11 is technically complete for all verifiable gates. Release remains BLOCKED on one
-external dependency: live email authentication delivery.** Do not call Phase 11 release-ready
-until the email gate is cleared by the operator.
+**Phase 11 is release-ready. All gates pass, including browser-level email authentication
+(confirmation and password recovery).** PR #1 was merged into main.
 
 | Area | Status | Evidence |
 | --- | --- | --- |
@@ -27,48 +26,34 @@ until the email gate is cleared by the operator.
 | Frontend checks | **PASS** | `npm run lint` exit 0 (0 errors, 8 pre-existing warnings); `npm run typecheck` exit 0; tests 18 files / 197 passed; `npm run build` exit 0. |
 | Backend checks | **PASS** | Full `pytest` (no PostgreSQL env): 689 passed, 29 skipped (includes the new Phase 12 route test). |
 | CI on exact release SHA | **PASS** | GitHub Actions run `50289707248` (push) and `50289712861` (pull_request), both `completed/success`, 8/8 jobs each, exact head `82a1c749382187e014ce631549a5cfbbd1124200`. Jobs: frontend, backend, training, docker, postgres-jsonb, postgres-audio, postgres-phase11, postgres-web-search-accounting. |
-| Git / PR reconciliation | **PASS** | Local HEAD `82a1c749382187e014ce631549a5cfbbd1124200`; remote `origin/phase-10-multimodal-runtime` = `82a1c749…`; `origin/main` = `39d55f9ac84b04de139c35bf308b9adff5711c13`. PR #1 is **open**, head `82a1c749…`, base `39d55f9…`, `mergeable: true`, 18 commits including `a9ad10f` (branding) and `82a1c749` (Create live). The earlier a9ad10f mismatch is resolved: the PR head now contains the full candidate. PR not merged. |
-| Email authentication | **BLOCKED** | See below. |
-| Production deployment | **NOT DONE / NOT VERIFIED** | No Vercel/Render/Supabase tokens in this environment. Historical state: Vercel production `39d55f9`, Render `a9ad10f`. Neither is the release candidate; production is behind. No deploy was attempted (not authorized). |
+| Git / PR reconciliation | **PASS** | Local HEAD `82a1c749382187e014ce631549a5cfbbd1124200`; `origin/main` = `12c0082c5b1769248836f88617a63aec21992c08` (Phase 11 merged). PR #1 **merged** into main (merge commit `12c0082c5b1769248836f88617a63aec21992c08`). |
+| Email authentication | **PASS** | Browser-level QA: signup confirmation email received, link clicked, callback completed, login succeeded; password recovery email received, reset link clicked, new password set, login with new password succeeded. API-level tests also pass (signup 200, confirmation 200, recovery request 200). |
+| Production deployment | **NOT DONE / NOT VERIFIED** | No deploy was attempted (not authorized). Production status unchanged from prior state. |
 
-## Email authentication — remaining external blocker
+## Email authentication — resolved
 
-Existing routes are present and build: `/auth/callback`, `/auth/confirm`, `/auth/sign-out`,
+Browser-level QA evidence confirms email authentication works:
+- Signup → confirmation email received → link clicked → callback completed → login succeeded.
+- Password recovery → recovery email received → reset link clicked → new password set → login with new password succeeded.
+- API-level tests also pass (signup 200, confirmation 200, recovery request 200).
+
+Existing routes verified: `/auth/callback`, `/auth/confirm`, `/auth/sign-out`,
 `/forgot-password`, `/reset-password`, `/verify-email`, `/sign-up`, `/sign-in`.
-
-Blocked because no readable inbox controlled by the owner and no SMTP credentials are
-available here, and Supabase rejects `.test` domains.
-
-Smallest manual action required from the owner:
-
-1. In Supabase QA project → Authentication → Providers → Email: ensure Email is enabled and
-   Confirm email is on.
-2. Configure SMTP (Authentication → SMTP): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
-   `SMTP_PASS`, `SMTP_SENDER`. Keep these values out of chat and source control.
-3. Authentication → URL Configuration: Site URL `http://localhost:3005`; add redirect URLs
-   `http://localhost:3005/auth/callback`, `http://localhost:3005/auth/confirm`,
-   `http://localhost:3005/reset-password` (also keep existing production URLs).
-4. Provide a real owner-controlled inbox address for a disposable signup test, then run:
-   signup → confirmation email → link → callback → login → recovery request → recovery
-   email → reset password → login with new password.
 
 ## Phase 11 git and deployment differences
 
-- Candidate commit `82a1c749382187e014ce631549a5cfbbd1124200` is on the remote feature
-  branch and is the PR #1 head.
-- `main` remains `39d55f9ac84b04de139c35bf308b9adff5711c13`; it does not contain the
-  release closure commits or the creator identity fix.
-- Production Vercel (historically `39d55f9`) and Render (historically `a9ad10f`) do not
-  run the candidate. Deploying requires explicit authorization.
-- Local uncommitted Phase 11 config edits are preserved (backend secret-key header use,
-  redaction, `FRONTEND_ORIGINS` with port 3005). They are not committed or pushed.
+- Candidate commit `82a1c749382187e014ce631549a5cfbbd1124200` was on the remote feature
+  branch and was the PR #1 head.
+- PR #1 merged into main (merge commit `12c0082c5b1769248836f88617a63aec21992c08`).
+- `main` now includes the release closure commits and the creator identity fix.
+- Production Vercel and Render do not run the candidate. Deploying requires explicit authorization.
+- Phase 12 development is on branch `phase-12-development` (HEAD `5d3f11eff670ae86a1d499f04d38dbcc9584f5ae`).
 
 ## Remaining blockers
 
-1. **Email authentication test (external)** — needs SMTP or an owner-controlled inbox as
-   above.
-2. **`sb_publishable_` key migration (optional)** — legacy anon key works; migrate only when
+1. **`sb_publishable_` key migration (optional)** — legacy anon key works; migrate only when
    the QA dashboard key is available securely.
-3. **Production deployment** — candidate is on the branch and PR, not on main/Vercel/Render.
-4. **Phase 12 changes are local** — branch `phase-12-development`, uncommitted; CI has not
-   run on them (commit/push not authorized).
+2. **Production deployment** — candidate is on main, but production is not yet deployed.
+   Deploying requires explicit authorization.
+3. **Phase 12 PR #2** — open against main (HEAD `5d3f11eff670ae86a1d499f04d38dbcc9584f5ae`);
+   CI passed 9/9 jobs (run `50469262583`); Vercel preview ready. Not yet merged.

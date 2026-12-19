@@ -1,9 +1,9 @@
 # Emberline — Phase 12 Implementation Report
 
 **Date:** 2026-12-19<br>
-**Baseline:** `82a1c749382187e014ce631549a5cfbbd1124200` (Phase 11 candidate)<br>
-**Current local HEAD:** `5ee0b7e5a75edbc348ded5553850a3549223e7cd` (Phase 12.1 collections commit, branch `phase-12-development`)<br>
-**Working tree:** uncommitted Phase 12 changes; not committed, pushed, merged or deployed.<br>
+**Baseline:** `82a1c749382187e014ce631549a5cfbbd1124200` (Phase 11 candidate, now merged into main)<br>
+**Current branch HEAD:** `5d3f11eff670ae86a1d499f04d38dbcc9584f5ae` (branch `phase-12-development`)<br>
+**Working tree:** committed and pushed; PR #2 open against main. Not merged or deployed.<br>
 **Roadmap:** `docs/PHASE12_ROADMAP.md` · **Tests:** `docs/PHASE12_TEST_REPORT.md`
 
 ## 1. Overall architecture
@@ -211,8 +211,12 @@ retrieval quality. Command: `python -m app.services.retrieval_evaluation` (run f
   documents cannot override scope or security rules.
 - Citations use only retrieved sources; UI flags unknown markers; source viewer is
   owner-only.
-- No access tokens or secret keys are logged or included in frontend bundles; QA scripts
-  read credentials from the git-ignored QA credentials file and print no secrets.
+- No access tokens or secret keys are logged or included in frontend bundles.
+- QA debug scripts and sensitive QA files were removed from the current branch (commit
+  `5d3f11e`). The identified disposable QA account was deleted from the dedicated QA
+  project.
+- Historical credential exposure in commit `5ee0b7e` remains documented; Git history has
+  not been rewritten. Do not claim that historical exposure has been erased.
 
 ## 12. Test totals
 
@@ -230,9 +234,12 @@ retrieval quality. Command: `python -m app.services.retrieval_evaluation` (run f
 
 ## 13. CI results
 
-**NOT TESTED for Phase 12** — changes are local and uncommitted; commit/push are not
-authorized, so no remote CI run exists. The Phase 11 baseline CI on `82a1c74` passed
-8/8 jobs; local checks above are the evidence for this working tree.
+Remote CI verified on branch `phase-12-development`:
+- Run `50469262583` (push): **success**, 9/9 jobs (HEAD `5d3f11eff670ae86a1d499f04d38dbcc9584f5ae`).
+- Run `50470432400` (pull_request): **success**, 9/9 jobs.
+- Jobs: backend, frontend, training, docker, postgres-jsonb, postgres-audio, postgres-phase11,
+  postgres-web-search-accounting, postgres-phase12.
+- Vercel preview is ready. Production deployment has not occurred.
 
 ## 14. Screenshots
 
@@ -272,7 +279,7 @@ conversation detail; no live paid provider chat call was made.
   scores are synthetic regression metrics only.
 - Live paid-provider chat was not invoked; the citation panel screenshot uses seeded QA
   conversation data persisted through the same `document_source` attachment contract.
-- Phase 12 changes remain uncommitted; remote CI and deployment are pending authorization.
+- Phase 12 changes are committed and pushed; remote CI passed 9/9 jobs. Deployment pending authorization.
 
 ## 17. Rollback guidance
 
@@ -290,9 +297,10 @@ conversation detail; no live paid provider chat call was made.
 ## 18. Git status and HEAD
 
 - Branch: `phase-12-development`
-- HEAD: `5ee0b7e5a75edbc348ded5553850a3549223e7cd` (`Add collection search and fix workspace layouts`)
-- Baseline Phase 11 SHA preserved: `82a1c749382187e014ce631549a5cfbbd1124200`
-- No commit, push, merge or deploy was performed.
+- HEAD: `5d3f11eff670ae86a1d499f04d38dbcc9584f5ae`
+- Baseline Phase 11 SHA: `82a1c749382187e014ce631549a5cfbbd1124200` (now merged into main as `12c0082c5b1769248836f88617a63aec21992c08`)
+- Committed and pushed to `origin/phase-12-development`. PR #2 open against main.
+- No merge or deploy was performed.
 
 Modified/untracked working tree files:
 

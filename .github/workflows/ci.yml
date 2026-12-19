@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, phase-10-multimodal-runtime]
+    branches: [main, phase-10-multimodal-runtime, phase-12-development]
   pull_request:
 
 permissions:

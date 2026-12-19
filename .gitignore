@@ -53,3 +53,5 @@ Thumbs.db
 backend/.qa-test-tokens.json
 backend/.qa-rls-tokens.json
 backend/.qa-session-tokens.json
+playwright_*.js
+backend/.qa-test-isolation.json

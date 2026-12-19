@@ -239,6 +239,18 @@ Stop: `POST /api/v1/chat/stop` with `{request_id}` sets the cancellation event. 
 
 `POST /api/v1/documents/ingest` extracts pages, splits them into overlapping chunks without crossing page boundaries, and stores `documents` + `document_chunks` with the owner. Search uses PostgreSQL `to_tsvector` / `plainto_tsquery` with a GIN index, scoped to the user and optional document IDs. The chat request retrieves chunks for the latest question, wraps them as untrusted reference material, and emits a `sources` event with filename and page. If full-text search finds nothing, the opening chunks are labelled `document_start`; if no owned content exists, the answer says so instead of inventing retrieval.
 
+### Knowledge collections (Phase 12)
+
+`document_collections` and `collection_documents` (migration 002) store named groups of a
+user's own documents as references only, with owner-scoped RLS. Routes in
+`app/api/routes/documents.py` expose `/api/v1/collections` CRUD, document add/remove and
+`/api/v1/collections/{id}/search`; all require a verified user token and return 404 for
+foreign collections or documents. Scoped search returns only chunks from documents in the
+collection and reports the actual retrieval method. The Knowledge Library UI
+(`frontend/components/library/LibraryWorkspace.tsx`) manages collections and scoped search.
+Workspace two-column layouts use the `.ws-grid.split` modifier, not the global chat
+`.sidebar` class.
+
 ### Durable limits
 
 `rate_counters` uses an atomic PostgreSQL `INSERT ... ON CONFLICT ... DO UPDATE ... RETURNING`, so limits are shared across workers and survive restarts. Without `DATABASE_URL`, an in-process fallback is used. Per-user image concurrency uses expiring slots in the same table.

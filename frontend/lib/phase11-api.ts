@@ -1,8 +1,9 @@
 import { API_BASE_URL, ApiError, apiRequest } from './api';
-import type { ApiErrorBody, DocumentIngestResult } from './types';
+import type { ApiErrorBody, DocumentIngestResult, DocumentSearchResult } from './types';
 import type {
   BaseModelInfo,
   DashboardResponse,
+  DocumentCollection,
   ForgeArtifact,
   ForgeDataset,
   ForgeEvaluation,
@@ -443,6 +444,47 @@ export const phase11Api = {
   },
   deleteDocument: (id: string, token: string) =>
     apiRequest<void>(`/api/v1/documents/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
+
+  // ------------------------------------------------------------ collections
+  collections: (token: string) =>
+    apiRequest<{ collections: DocumentCollection[] }>('/api/v1/collections', { token }),
+  createCollection: (token: string, name: string) =>
+    apiRequest<DocumentCollection>('/api/v1/collections', {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ name }),
+      token,
+    }),
+  renameCollection: (id: string, token: string, name: string) =>
+    apiRequest<DocumentCollection>(`/api/v1/collections/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ name }),
+      token,
+    }),
+  deleteCollection: (id: string, token: string) =>
+    apiRequest<void>(`/api/v1/collections/${encodeURIComponent(id)}`, { method: 'DELETE', token }),
+  addCollectionDocuments: (id: string, token: string, documentIds: string[]) =>
+    apiRequest<DocumentCollection>(`/api/v1/collections/${encodeURIComponent(id)}/documents`, {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ document_ids: documentIds }),
+      token,
+    }),
+  removeCollectionDocuments: (id: string, token: string, documentIds: string[]) =>
+    apiRequest<DocumentCollection>(`/api/v1/collections/${encodeURIComponent(id)}/documents`, {
+      method: 'DELETE',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ document_ids: documentIds }),
+      token,
+    }),
+  searchCollection: (id: string, token: string, query: string, mode: 'lexical' | 'semantic' | 'hybrid' = 'lexical') =>
+    apiRequest<DocumentSearchResult>(`/api/v1/collections/${encodeURIComponent(id)}/search`, {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ query, mode }),
+      token,
+    }),
   exportAccount: async (token: string): Promise<Blob> => {
     let response: Response;
     try {

@@ -41,7 +41,7 @@ class SupabaseStorage:
     def _headers(self, content_type: str | None = None) -> dict[str, str]:
         headers = {
             "Authorization": f"Bearer {self.settings.supabase_service_role_key}",
-            "apikey": self.settings.supabase_service_role_key,
+            "apikey": self.settings.supabase_secret_key,
         }
         if content_type:
             headers["Content-Type"] = content_type

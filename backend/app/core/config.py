@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     supabase_url: str = ""
     supabase_anon_key: str = ""
     supabase_service_role_key: str = ""
+    supabase_secret_key: str = ""
     supabase_storage_bucket: str = "generated-images"
     database_url: str = ""
 
@@ -224,9 +225,6 @@ class Settings(BaseSettings):
             "max_queries_per_request": int(self.web_search_max_queries_per_request),
             "max_content_tokens": int(self.web_search_max_content_tokens),
             "monthly_credit_limit": int(self.web_search_monthly_credit_limit),
-            "freshness_options": ["any", "day", "week", "month", "year", "custom"],
-            "depths": ["quick", "standard", "deep"],
-            "modes": ["off", "manual", "automatic"],
             "free_tier": True,
             "paid_fallback": False,
         }

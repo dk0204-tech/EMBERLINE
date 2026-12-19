@@ -188,6 +188,12 @@ export interface SearchResponse {
   offset: number;
 }
 
+export interface DocumentCollection {
+  id: string;
+  name: string;
+  document_ids: string[];
+}
+
 export interface BaseModelInfo {
   id: string;
   label: string;

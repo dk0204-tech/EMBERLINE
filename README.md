@@ -18,6 +18,7 @@ Curated model identities are `dk_alpha` (Gemini), `dk_beta` (Groq text), `dk_gam
 - Settings: eight orb presets, quality, reduced motion, theme, account, provider status
 - Workspace (Phase 11): dashboard, projects with instructions and attached documents, Knowledge Library, Prompt Studio, Workflow Studio, user-controlled Memory, Model Forge, Model Hub and private account settings
 - Projects and Knowledge Library: per-user projects, document upload/extraction/chunking, owner-scoped lexical and optional semantic retrieval with page-cited answers
+- Knowledge Collections (Phase 12): named collections of owned documents with create, rename, delete, add/remove documents and collection-scoped search that reports the actual retrieval method; deleting a collection keeps the documents (see [docs/PHASE12_ROADMAP.md](docs/PHASE12_ROADMAP.md))
 - Prompt Studio: reusable prompts, immutable versions, variable rendering that leaves missing variables visible, duplication and delete
 - Workflow Studio: up to 8 sequential text steps, explicit model per step, durable runs, cancellation, lease-based heartbeat and interrupted-run recovery
 - Memory: off by default; explicit global or project-scoped notes that users can inspect, edit, delete or disable
@@ -386,6 +387,7 @@ Base path: `/api/v1`. Interactive docs at `/docs`.
 | POST | `/api/v1/documents/ingest` | Chunk and index an owned document |
 | GET/DELETE | `/api/v1/documents`, `/{id}` | List or delete owned documents |
 | POST | `/api/v1/documents/search` | Full-text retrieval with page references |
+| GET/POST/PATCH/DELETE | `/api/v1/collections`, `/{id}`, `/{id}/documents`, `/{id}/search` | Owner-scoped document collections and collection-scoped search |
 | POST | `/api/v1/vision/analyze` | Multipart image + prompt |
 | POST | `/api/v1/images/generate` | Prompt + aspect ratio, idempotency key |
 | GET | `/api/v1/images/history` | Signed URLs for the signed-in user |

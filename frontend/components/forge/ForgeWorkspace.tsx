@@ -779,7 +779,7 @@ export function ForgeWorkspace({ initialTab }: { initialTab?: string }) {
       ) : null}
 
       {tab === 'datasets' ? (
-        <div className="ws-grid sidebar">
+        <div className="ws-grid split">
           <section className="ws-card">
             <div className="ws-card-head"><h2>New dataset</h2><Database size={15} style={{ color: 'var(--copper)' }} /></div>
             <form className="ws-form-stack" onSubmit={createDataset}>
@@ -956,7 +956,7 @@ export function ForgeWorkspace({ initialTab }: { initialTab?: string }) {
       ) : null}
 
       {tab === 'experiments' ? (
-        <div className="ws-grid sidebar">
+        <div className="ws-grid split">
           <section className="ws-card">
             <div className="ws-card-head"><h2>Register a training run</h2><FlaskConical size={15} style={{ color: 'var(--copper)' }} /></div>
             <div className="ws-note" style={{ marginBottom: '0.8rem' }}>
@@ -1090,7 +1090,7 @@ export function ForgeWorkspace({ initialTab }: { initialTab?: string }) {
       ) : null}
 
       {tab === 'evaluations' ? (
-        <div className="ws-grid sidebar">
+        <div className="ws-grid split">
           <section className="ws-card">
             <div className="ws-card-head"><h2>Record an evaluation</h2><Gauge size={15} style={{ color: 'var(--copper)' }} /></div>
             <div className="ws-note" style={{ marginBottom: '0.8rem' }}>
@@ -1235,7 +1235,7 @@ export function ForgeWorkspace({ initialTab }: { initialTab?: string }) {
       ) : null}
 
       {tab === 'registry' ? (
-        <div className="ws-grid sidebar">
+        <div className="ws-grid split">
           <section className="ws-card">
             <div className="ws-card-head"><h2>Register an artifact</h2><Rocket size={15} style={{ color: 'var(--copper)' }} /></div>
             <div className="ws-note" style={{ marginBottom: '0.8rem' }}>

@@ -364,7 +364,7 @@ export function WorkflowStudio() {
       {error ? <div className="ws-error" role="alert" style={{ marginBottom: '1rem' }}>{error}</div> : null}
       {message ? <div className="ws-ok" role="status" style={{ marginBottom: '1rem' }}>{message}</div> : null}
 
-      <div className="ws-grid sidebar">
+      <div className="ws-grid split">
         <section className="ws-card" aria-label="Saved workflows">
           <div className="ws-card-head">
             <h2>Saved workflows</h2>

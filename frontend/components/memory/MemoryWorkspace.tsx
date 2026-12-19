@@ -177,7 +177,7 @@ export function MemoryWorkspace() {
         </div>
       </section>
 
-      <div className="ws-grid sidebar">
+      <div className="ws-grid split">
         <section className="ws-card">
           <div className="ws-card-head">
             <h2>Add a memory</h2>

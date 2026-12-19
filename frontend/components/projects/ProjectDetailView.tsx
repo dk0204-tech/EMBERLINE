@@ -240,7 +240,7 @@ export function ProjectDetailView({ projectId }: { projectId: string }) {
       {error ? <div className="ws-error" role="alert" style={{ marginBottom: '1rem' }}>{error}</div> : null}
       {message ? <div className="ws-ok" role="status" style={{ marginBottom: '1rem' }}>{message}</div> : null}
 
-      <div className="ws-grid sidebar">
+      <div className="ws-grid split">
         <div className="ws-grid" style={{ gap: '1rem' }}>
           <section className="ws-card">
             <div className="ws-card-head"><h2>Project settings</h2></div>

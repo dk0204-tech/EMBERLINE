@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, FileText, Globe, ImagePlus, Mic, Paperclip, Square, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, FileText, Globe, ImagePlus, Mic, Square, X } from 'lucide-react';
 import GlassSurface from '@/components/ai/GlassSurface';
 import { AudioRecorder } from '@/components/audio/AudioRecorder';
 import { MAX_CHAT_IMAGES, prepareImage } from '@/lib/image';
@@ -555,18 +555,6 @@ export function Composer({
                   <Mic size={15} />
                 </button>
               ) : null}
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => {
-                  /* attachment panel keeps the same file input */
-                  fileRef.current?.click();
-                }}
-                aria-label="Attach a file"
-                title="Attach a file"
-              >
-                <Paperclip size={15} />
-              </button>
 
               <span className="spacer" />
 

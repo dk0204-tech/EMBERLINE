@@ -206,6 +206,10 @@ export function ChatWorkspace() {
   const speechUrlRef = useRef<string | null>(null);
   const [userManuallyChoseModel, setUserManuallyChoseModel] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const atBottomRef = useRef(true);
+  const programmaticTopRef = useRef<number | null>(null);
+  const hasMessagesRef = useRef(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const guestRef = useRef<GuestConversation[]>([]);
 
   const remoteHistory = Boolean(token && config?.persistence_enabled);
@@ -585,6 +589,15 @@ export function ChatWorkspace() {
         }
       }
       chat.send(text, images, documents.map((item) => item.id), effectiveModel);
+      atBottomRef.current = true;
+      requestAnimationFrame(() => {
+        const element = scrollRef.current;
+        if (element) {
+          element.scrollTop = element.scrollHeight;
+          programmaticTopRef.current = element.scrollTop;
+        }
+        setShowJumpToLatest(false);
+      });
     },
     [
       chat,
@@ -688,18 +701,78 @@ export function ChatWorkspace() {
     return conversations.find((conversation) => conversation.id === activeId)?.title || 'Conversation';
   }, [activeId, conversations]);
 
+  const pinToBottom = useCallback((element: HTMLDivElement) => {
+    const target = element.scrollHeight - element.clientHeight;
+    if (Math.abs(element.scrollTop - target) > 1) {
+      element.scrollTop = element.scrollHeight;
+      programmaticTopRef.current = element.scrollTop;
+    }
+  }, []);
+
+  const scrollToLatest = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    element.scrollTop = element.scrollHeight;
+    programmaticTopRef.current = element.scrollTop;
+    atBottomRef.current = true;
+    setShowJumpToLatest(false);
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    // Ignore the scroll event produced by our own bottom pin. The content can
+    // grow before that event runs, so position alone cannot tell user intent.
+    if (programmaticTopRef.current !== null) {
+      const matches = Math.abs(element.scrollTop - programmaticTopRef.current) <= 1;
+      programmaticTopRef.current = null;
+      if (matches) return;
+    }
+    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+    const atBottom = distance < 120;
+    atBottomRef.current = atBottom;
+    setShowJumpToLatest(!atBottom);
+  }, []);
+
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
-    const nearBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 240;
-    if (nearBottom || chat.streaming) element.scrollTop = element.scrollHeight;
-  }, [chat.messages, chat.streaming]);
+    hasMessagesRef.current = chat.messages.length > 0;
+    if (chat.messages.length === 0) {
+      // The empty state starts at the top; it is taller than the viewport on
+      // short screens and must not open scrolled to the bottom.
+      atBottomRef.current = true;
+      if (element.scrollTop !== 0) {
+        element.scrollTop = 0;
+        programmaticTopRef.current = element.scrollTop;
+      }
+      return;
+    }
+    if (atBottomRef.current) {
+      pinToBottom(element);
+      setShowJumpToLatest(false);
+    } else {
+      setShowJumpToLatest(true);
+    }
+  }, [chat.messages, chat.streaming, pinToBottom]);
+
+  // Keep the view pinned to the bottom on resize when already there.
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      if (atBottomRef.current && hasMessagesRef.current) pinToBottom(element);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [pinToBottom]);
 
   const newChat = () => {
     chat.reset();
     setActiveId(null);
     setSidebarOpen(false);
     setDocumentOpen(false);
+    setShowJumpToLatest(false);
     setDocuments([]);
   };
 
@@ -1030,7 +1103,7 @@ export function ChatWorkspace() {
           </div>
         ) : null}
 
-        <div className="chat-scroll" ref={scrollRef}>
+        <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll} style={{ position: 'relative' }}>
           <div className="chat-body">
             {chat.messages.length === 0 ? (
               <EmptyState
@@ -1057,6 +1130,16 @@ export function ChatWorkspace() {
               </div>
             )}
           </div>
+          {showJumpToLatest && chat.messages.length > 0 ? (
+            <button
+              type="button"
+              className="scroll-to-latest"
+              onClick={scrollToLatest}
+              aria-label="Scroll to latest message"
+            >
+              ↓ Latest
+            </button>
+          ) : null}
         </div>
 
         {documentOpen && config ? (
